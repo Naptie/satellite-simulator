@@ -1,0 +1,97 @@
+[
+ {
+  "path": "reference/adcs/attitude.py",
+  "sha256_16": "fe28f22740d37492",
+  "lines": 300
+ },
+ {
+  "path": "reference/adcs/Config.py",
+  "sha256_16": "9f4cb4b140708e9e",
+  "lines": 68
+ },
+ {
+  "path": "reference/adcs/controller.py",
+  "sha256_16": "601c9cad94eec6ad",
+  "lines": 463
+ },
+ {
+  "path": "reference/adcs/DataGeneration_Test.py",
+  "sha256_16": "5af9979d8c854292",
+  "lines": 1235
+ },
+ {
+  "path": "reference/adcs/DataGeneration_Train.py",
+  "sha256_16": "d296459db2208e9a",
+  "lines": 1235
+ },
+ {
+  "path": "reference/adcs/OrbitUtilities.py",
+  "sha256_16": "c284ea2cc89529e8",
+  "lines": 254
+ },
+ {
+  "path": "reference/adcs/Param.py",
+  "sha256_16": "6b13aa21bc7d1e0b",
+  "lines": 58
+ },
+ {
+  "path": "reference/adcs/requirements.txt",
+  "sha256_16": "b5c34bac0505c4c6",
+  "lines": 4
+ },
+ {
+  "path": "reference/satsim/__init__.py",
+  "sha256_16": "48b69c16780f6557",
+  "lines": 6
+ },
+ {
+  "path": "reference/satsim/__main__.py",
+  "sha256_16": "cfabc6f505711af2",
+  "lines": 149
+ },
+ {
+  "path": "reference/satsim/config.py",
+  "sha256_16": "00accd260974b0d2",
+  "lines": 102
+ },
+ {
+  "path": "reference/satsim/config.yaml",
+  "sha256_16": "c35ea0027e644a05",
+  "lines": 54
+ },
+ {
+  "path": "reference/satsim/faults.py",
+  "sha256_16": "bc2c0a9e5684f9d2",
+  "lines": 1014
+ },
+ {
+  "path": "reference/satsim/gen.py",
+  "sha256_16": "a297b3c5740cd53f",
+  "lines": 1017
+ },
+ {
+  "path": "reference/system_simulator/DataLabel.csv",
+  "sha256_16": "b251f21b76acd808",
+  "lines": 226
+ },
+ {
+  "path": "reference/system_simulator/FaultGenerator.ipynb",
+  "sha256_16": "987fc84d726bed6d",
+  "lines": 1513
+ },
+ {
+  "path": "reference/system_simulator/FaultGeneratorNoReset.ipynb",
+  "sha256_16": "fc7787261485a960",
+  "lines": 2040
+ },
+ {
+  "path": "reference/system_simulator/FullSatDataGeneration.ipynb",
+  "sha256_16": "0d7e2ee6547578eb",
+  "lines": 1296
+ },
+ {
+  "path": "reference/system_simulator/FullSatDataGenerationNoReset.ipynb",
+  "sha256_16": "5a195acff1ab1832",
+  "lines": 1281
+ }
+]

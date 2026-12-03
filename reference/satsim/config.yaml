@@ -1,0 +1,54 @@
+# satsim default configuration (FYP P21)
+# Values mirror the notebook defaults; see config.py DEFAULTS for every key.
+
+run:
+  duration_days: 15
+  start_epoch: "2024-04-22T00:00:00"   # naive local time, notebook semantics
+  dt: 60
+  seed: null                            # null = unseeded (notebook behaviour)
+
+tle:
+  line0: "0 LUMELITE-4"
+  line1: "1 56309U 23057B   24036.15426756  .00009021  00000-0  66819-3 0  9996"
+  line2: "2 56309   9.9951   5.8507 0007970 155.3110 204.7486 14.98867619 43335"
+
+ground_station:                        # Singapore ground station (notebook value)
+  latitude_deg: 1.3521
+  longitude_deg: 103.8198
+  altitude_m: 10
+
+adcs:
+  sun_fov_deg: 60
+  min_elevation_deg: 10
+  occultation_threshold_km: 100
+  pointing_error_deg: 1
+
+mcs:
+  downlink_rate_sps: 5                 # notebook mcsrate
+
+output:
+  dir: output
+  prefix: Satellite_SimData
+
+datalabel: DataLabel.csv               # reconstructed (see build_datalabel.py)
+
+faults:
+  num_of_seq: 50
+  initial_index_range: [150, 200]
+  interval_index_range: [30, 50]
+  tr_ranges:
+    g0_independent:  [50, 90]   # GPS/OBC fails
+    g1_cim:          [60, 80]   # CIM group
+    g2_eps:          [40, 60]   # BMM reset, PV low eff
+    g3_imu:          [40, 60]   # IMU + magnetometer group
+    g4_rw_mt:        [50, 60]   # reaction wheels + torquer
+    g5_detumble_dsp: [60, 90]   # detumbling + ADCS DSP
+  fixes:                # see BUGS.md; set false to reproduce notebook semantics
+    rw_axis_mismatch: true
+    torquerfail_rwx: true
+    torquerfail_fabs: true
+    magcal_offsets: true
+    mcufail_loc_idx: true
+    cell_balance_guard: true
+    obcnoresponse_gnss_pwr: true
+    clip_fault_ranges: true

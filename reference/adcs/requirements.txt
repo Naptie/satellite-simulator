@@ -1,0 +1,4 @@
+ppigrf
+sgp4
+dataclass
+satkit==0.8.4
