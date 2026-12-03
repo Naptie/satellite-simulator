@@ -4,7 +4,7 @@ import io
 import json
 import unittest
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import cast
@@ -51,7 +51,7 @@ from satellite_simulator.simulator import (
 )
 from satellite_simulator.telemetry import LegacyColumn, LegacyCsvAdapter, OutputConfig
 
-START = datetime(2024, 4, 22, tzinfo=timezone.utc)
+START = datetime(2024, 4, 22, tzinfo=UTC)
 TLE = (
     "1 56309U 23057B   24036.15426756  .00009021  00000-0  66819-3 0  9996",
     "2 56309   9.9951   5.8507 0007970 155.3110 204.7486 14.98867619 43335",
@@ -269,11 +269,13 @@ class SchedulingTests(unittest.TestCase):
         )
         setup = config(*modules, fault_specs=(loss(),), scenario_config=scenario)
         real_sample = Environment.sample
-        with patch.object(
-            Environment, "sample", autospec=True, side_effect=real_sample
-        ) as sample:
-            with build_simulation(setup, modules=modules) as sim:
-                rows = [sim.step().telemetry_record for _ in range(5)]
+        with (
+            patch.object(
+                Environment, "sample", autospec=True, side_effect=real_sample
+            ) as sample,
+            build_simulation(setup, modules=modules) as sim,
+        ):
+            rows = [sim.step().telemetry_record for _ in range(5)]
         self.assertEqual(sample.call_count, 5)
         order = ["COMM", "OBC", "ADCS", "EPS"]
         phases = (

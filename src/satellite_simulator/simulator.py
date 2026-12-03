@@ -10,7 +10,7 @@ from hashlib import sha256
 from math import isclose
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Protocol, cast
+from typing import Any, Protocol, Self, cast
 
 from .environment import Environment, EnvironmentConfig
 from .faults import (
@@ -261,11 +261,13 @@ def _validate_ports(
             )
         if not isinstance(port, PortMessage):
             continue
-        if key in _SEQUENCE_PORT_TYPES:
-            if not isinstance(port.payload, tuple) or any(
+        if key in _SEQUENCE_PORT_TYPES and (
+            not isinstance(port.payload, tuple)
+            or any(
                 not isinstance(item, _SEQUENCE_PORT_TYPES[key]) for item in port.payload
-            ):
-                raise ValueError(f"{source}.{key}: invalid message payload")
+            )
+        ):
+            raise ValueError(f"{source}.{key}: invalid message payload")
         if key == "commands_by_target":
             payload = port.payload
             if not isinstance(payload, Mapping):
@@ -771,7 +773,7 @@ class Simulation:
     def close(self) -> None:
         self._writer.close()
 
-    def __enter__(self) -> Simulation:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc_info) -> None:
