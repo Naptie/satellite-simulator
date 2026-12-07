@@ -47,8 +47,6 @@ boundaries (Astropy, pandas), with a one-line reason.
 
 ## Known gaps
 
-- `ModuleConfig.telemetry_units` is validated against step output but has no
-  test.
 - No flight subsystem models, CLI, persistent checkpoint resume, or
   `RESET_REQUIRED`/`LATCHED` fault recovery.
 
