@@ -148,10 +148,13 @@ state. `RESET_REQUIRED` and `LATCHED` need explicit model support.
 The starter registry defines `gnss_lock_loss` (`OBC.GNSS`, `sensor_output`,
 `locked`), `cim_no_response` (`COMM.CIM`, `component_state`, `responsive`) and
 `uhf_link_down` (`COMM.UHF`, `link`, `available`). Each sets the named Boolean
-to `False`. The owner calls `FaultManager.apply`, uses the returned payload in
-its model and includes the returned effects in `StepResult`. Custom handlers
-return a patch for declared fields only. Bump their definition version when
-changing behavior; checkpoints include the registry's versioned metadata.
+to `False`. Subsystem packages may register additional definitions (for example,
+`register_obc_faults` registers `gnss_antenna_failure`, `gnss_receiver_failure`,
+`obc_dsp_failure`, `obc_no_response`, and `obc_command_drop`). The owner calls
+`FaultManager.apply`, uses the returned payload in its model and includes the
+returned effects in `StepResult`. Custom handlers return a patch for declared
+fields only. Bump their definition version when changing behavior; checkpoints
+include the registry's versioned metadata.
 
 Every row contains the master indices and interval, module-prefixed telemetry
 and quality, public message timing/validity, and separate fault truth and events.
