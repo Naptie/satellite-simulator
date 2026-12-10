@@ -1,8 +1,9 @@
 # Satellite System Simulator
 
 A 1 Hz integration core for the **COMM, OBC, EPS and ADCS** models of the
-STAR Centre satellite digital twin. The core is available as a Python API.
-Flight subsystem models and a command-line runner are not yet included.
+STAR Centre satellite digital twin. The core and the OBC subsystem model are
+available as a Python API. COMM, EPS, and ADCS flight models and a command-line
+runner are not yet included.
 
 ## Getting started
 
@@ -22,7 +23,7 @@ uv run pyright
 
 ```text
 src/satellite_simulator/              Integration core (importable package)
-src/satellite_simulator/subsystems/   Reserved for the COMM, OBC, EPS and ADCS models
+src/satellite_simulator/subsystems/   Flight subsystem models (`obc.py` available; COMM, EPS and ADCS pending)
 configs/                              Scenario and model configuration files
 docs/                                 Interface standard
 tests/                                Integration tests
@@ -44,7 +45,8 @@ Modules live in `satellite_simulator` (for example,
 | `environment.py` | Local TLE propagation, frame transforms, Sun and eclipse geometry, optional station geometry and IGRF.            |
 | `faults.py`      | Registered hooks, half-open schedules, deterministic composition, and separate scheduled/applied/detected labels. |
 | `telemetry.py`   | Merged records, opt-in JSONL with a metadata sidecar, and explicit legacy CSV conversion rules.                   |
-| `simulator.py`   | Master clock, delayed routing, staged commits, power validation and in-memory replay checkpoints.                 |
+| `simulator.py`      | Master clock, delayed routing, staged commits, power validation and in-memory replay checkpoints.                 |
+| `subsystems/obc.py` | 1 Hz OBC model (`ObcModel`): redundant MCU, local clock/sync, command scheduling, HK packaging, GNSS and faults.  |
 
 Supply model instances and matching `ModuleConfig` entries to
 `build_simulation(config, modules=...)`. With no EPS, pass
@@ -64,9 +66,14 @@ uneclipsed value. The core records model versions and data checksums. No
 environment model fetches data while running.
 
 The built-in fault definitions cover GNSS lock loss, CIM unresponsiveness and
-UHF link loss. A subsystem must call the matching hook and submit its effects;
-registration alone does not change model behavior. Automatic recovery is
-supported; latch and reset-required policies are rejected until implemented.
+UHF link loss. `register_obc_faults` in `satellite_simulator.subsystems.obc`
+defines six OBC/GNSS faults: it idempotently skips `gnss_lock_loss` when
+already present in `default_fault_manager` and registers the five additional
+faults (`gnss_antenna_failure`, `gnss_receiver_failure`, `obc_dsp_failure`,
+`obc_no_response`, and `obc_command_drop`). A subsystem must
+call the matching hook and submit its effects; registration alone does not
+change model behavior. Automatic recovery is supported; latch and reset-required
+policies are rejected until implemented.
 
 Export is disabled unless `OutputConfig.path` specifies a `.jsonl` file in an
 existing directory. The `.metadata.json` sidecar does not count as a sample.

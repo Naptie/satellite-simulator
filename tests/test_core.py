@@ -48,6 +48,7 @@ from satellite_simulator.simulator import (
     SimulationConfig,
     build_simulation,
     run_all,
+    run_subsystem,
 )
 from satellite_simulator.telemetry import LegacyColumn, LegacyCsvAdapter, OutputConfig
 
@@ -540,6 +541,130 @@ class OutputTests(unittest.TestCase):
                 float(written[1]["legacy_epoch_ms"]), (START.timestamp() + 1) * 1000
             )
             self.assertEqual(written[2]["t_s"], "2")
+
+    def test_file_backed_run_rejects_rewind_and_supports_debug_truth(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "debug.jsonl"
+            setup = config(
+                "ADCS",
+                output_config=OutputConfig(path, debug_truth=True),
+            )
+            with build_simulation(setup, modules={"ADCS": Probe()}) as sim:
+                checkpoint = sim.snapshot()
+                sim.step()
+                with self.assertRaisesRegex(ValueError, "cannot restore"):
+                    sim.restore(checkpoint)
+            rows = [json.loads(line) for line in path.read_text().splitlines()]
+            self.assertEqual(len(rows), 1)
+            self.assertIn("truth", rows[0])
+            self.assertEqual(rows[0]["truth"]["attitude_at_k_plus_1"]["state_t_s"], 1)
+
+
+class ContractValidationTests(unittest.TestCase):
+    def test_telemetry_units_validation_and_standalone_runner(self):
+        valid_units = {"counter": "1", "locked": "bool", "noise": "1"}
+        setup = SimulationConfig(
+            START,
+            2,
+            {
+                "OBC": ModuleConfig(
+                    "OBC",
+                    "probe",
+                    power_ports=("OBC.load",),
+                    telemetry_units=valid_units,
+                )
+            },
+            seed=42,
+        )
+
+        class StubInputs:
+            def get_inputs(self, module_id, context, prior_snapshot):
+                return ModuleInputs()
+
+        summary = run_subsystem(
+            "OBC",
+            setup,
+            StubInputs(),
+            module=Probe(),
+            supply=IdealPowerSupply({"bench": 5.0}),
+        )
+        self.assertEqual(summary.completed_steps, 2)
+        modules_meta = cast(dict[str, dict[str, object]], summary.metadata["modules"])
+        self.assertEqual(modules_meta["OBC"]["telemetry_units"], valid_units)
+
+        bad_setup = SimulationConfig(
+            START,
+            1,
+            {
+                "OBC": ModuleConfig(
+                    "OBC",
+                    "probe",
+                    power_ports=("OBC.load",),
+                    telemetry_units={"counter": "1"},
+                )
+            },
+        )
+        obc = Probe()
+        with (
+            build_simulation(
+                bad_setup,
+                modules={"OBC": obc},
+                supply=IdealPowerSupply({"bench": 5.0}),
+            ) as sim,
+            self.assertRaisesRegex(ValueError, "telemetry fields do not match"),
+        ):
+            sim.step()
+        self.assertEqual(obc.get_state().state_t_s, 0)
+
+    def test_seeded_repeatability_and_type_invariants(self):
+        setup = config("COMM", "OBC", seed=99)
+        first = run_all(
+            setup,
+            modules={"COMM": Probe(), "OBC": Probe()},
+            supply=IdealPowerSupply({"bench": 5.0}),
+        )
+        second = run_all(
+            setup,
+            modules={"COMM": Probe(), "OBC": Probe()},
+            supply=IdealPowerSupply({"bench": 5.0}),
+        )
+        self.assertEqual(
+            first.final_snapshot.modules["OBC"].state,
+            second.final_snapshot.modules["OBC"].state,
+        )
+        first_nav = first.final_snapshot.modules["OBC"].next_ports["navigation"]
+        second_nav = second.final_snapshot.modules["OBC"].next_ports["navigation"]
+        assert isinstance(first_nav, NavigationSample)
+        assert isinstance(second_nav, NavigationSample)
+        self.assertEqual(first_nav.sample_t_s, second_nav.sample_t_s)
+        with self.assertRaisesRegex(ValueError, "norm one"):
+            AttitudeTruth(0, np.array([1.0, 1.0, 0.0, 0.0]), np.zeros(3), 1e-12)
+        with self.assertRaisesRegex(ValueError, "disagrees"):
+            NavigationSample(
+                "OBC",
+                0,
+                1,
+                True,
+                Quality.VALID,
+                START,
+                None,
+                None,
+                None,
+                None,
+                Frame.GCRF,
+                True,
+                False,
+                "locked",
+            )
+        with self.assertRaisesRegex(ValueError, "unsupported telemetry"):
+            StepResult(
+                "OBC",
+                0,
+                1,
+                {"x": 1.0},
+                {"x": Quality.UNSUPPORTED},
+                {},
+            )
 
 
 if __name__ == "__main__":
