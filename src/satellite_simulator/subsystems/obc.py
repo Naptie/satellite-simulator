@@ -2113,7 +2113,12 @@ def _dsp_failure_handler(nominal: Payload, parameters: Payload, rng: Random) -> 
 
 
 def register_obc_faults(manager: FaultManager) -> FaultManager:
-    """Register the OBC and GNSS fault definitions on a FaultManager."""
+    """Register the 6 OBC and GNSS fault definitions on a FaultManager.
+
+    Idempotently skips any fault type already present in ``manager`` (for
+    example ``gnss_lock_loss`` from ``default_fault_manager``) because
+    ``FaultManager.register()`` rejects duplicate definitions.
+    """
     manifest = manager.definition_manifest()
     definitions = (
         FaultDefinition(
@@ -2183,6 +2188,9 @@ def register_obc_faults(manager: FaultManager) -> FaultManager:
             model_version=SCHEMA_VERSION,
         ),
     )
+    # FaultManager.register() raises on duplicate fault_type; skip items already
+    # in the manifest (such as gnss_lock_loss from default_fault_manager) so the
+    # remaining 5 OBC/GNSS faults are added idempotently.
     for definition in definitions:
         if definition.fault_type not in manifest:
             manager.register(definition)

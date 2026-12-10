@@ -67,8 +67,10 @@ environment model fetches data while running.
 
 The built-in fault definitions cover GNSS lock loss, CIM unresponsiveness and
 UHF link loss. `register_obc_faults` in `satellite_simulator.subsystems.obc`
-adds OBC and GNSS faults (`gnss_antenna_failure`, `gnss_receiver_failure`,
-`obc_dsp_failure`, `obc_no_response`, and `obc_command_drop`). A subsystem must
+defines six OBC/GNSS faults: it idempotently skips `gnss_lock_loss` when
+already present in `default_fault_manager` and registers the five additional
+faults (`gnss_antenna_failure`, `gnss_receiver_failure`, `obc_dsp_failure`,
+`obc_no_response`, and `obc_command_drop`). A subsystem must
 call the matching hook and submit its effects; registration alone does not
 change model behavior. Automatic recovery is supported; latch and reset-required
 policies are rejected until implemented.
