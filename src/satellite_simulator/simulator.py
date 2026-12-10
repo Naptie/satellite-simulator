@@ -12,7 +12,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Protocol, Self, cast
 
-from .environment import Environment, EnvironmentConfig
+from .environment import Environment, EnvironmentConfig, EnvironmentState
 from .faults import (
     FaultContext,
     FaultManager,
@@ -35,6 +35,7 @@ from .interfaces import (
     ModuleConfig,
     ModuleInputs,
     ModuleSnapshot,
+    ModuleState,
     NavigationSample,
     Packet,
     PacketReceipt,
@@ -172,6 +173,18 @@ class InputProvider(Protocol):
     def get_inputs(
         self, module_id: str, context: StepContext, prior_snapshot: ModuleSnapshot
     ) -> ModuleInputs: ...
+
+
+class EnvironmentProvider(Protocol):
+    """Deterministic offline samples; metadata must identify all replay inputs."""
+
+    @property
+    def metadata(self) -> Mapping[str, object]: ...
+
+    @property
+    def supported_fields(self) -> frozenset[str]: ...
+
+    def sample(self, t_s: int, timestamp_utc: datetime) -> EnvironmentState: ...
 
 
 class IdealPowerSupply:
@@ -359,6 +372,8 @@ class Simulation:
         input_provider: InputProvider | None = None,
         supply: PowerSupply | None = None,
         fault_manager: FaultManager | None = None,
+        environment_provider: EnvironmentProvider | None = None,
+        initial_states: Mapping[str, ModuleState] | None = None,
     ):
         if modules.keys() != config.module_configs.keys():
             raise ValueError("provide exactly the configured subsystem instances")
@@ -372,8 +387,20 @@ class Simulation:
         self._modules = {key: modules[key] for key in MODULE_ORDER if key in modules}
         self._input_provider = input_provider
         self._supply = supply
-        self._environment = Environment()
-        self._environment.initialize(config.environment_config)
+        self._environment: EnvironmentProvider
+        if environment_provider is None:
+            environment = Environment()
+            environment.initialize(config.environment_config)
+            self._environment = environment
+        else:
+            if config.environment_config != EnvironmentConfig():
+                raise ValueError(
+                    "use either environment_provider or environment_config"
+                )
+            self._environment = environment_provider
+        initial_states = dict(initial_states or {})
+        if not initial_states.keys() <= modules.keys():
+            raise ValueError("initial states must target configured modules")
         self._faults = (
             fault_manager
             if fault_manager is not None
@@ -399,7 +426,9 @@ class Simulation:
         self._committed = {}
         for key, model in self._modules.items():
             cfg = config.module_configs[key]
-            snapshot = model.initialize(cfg, RandomStreams(config.seed, key))
+            snapshot = model.initialize(
+                cfg, RandomStreams(config.seed, key), initial_states.get(key)
+            )
             self._validate_snapshot(key, snapshot, 0)
             if (
                 snapshot.next_ports.keys()
@@ -426,6 +455,8 @@ class Simulation:
             "modules": config.module_configs,
             "environment_config": config.environment_config,
             "environment_data": self._environment.metadata,
+            "environment_provider": type(self._environment).__qualname__,
+            "initial_states": initial_states,
             "fault_specs": config.fault_specs,
             "fault_definitions": self._faults.definition_manifest(),
             "scenario": config.scenario_config,
@@ -787,6 +818,8 @@ def build_simulation(
     input_provider: InputProvider | None = None,
     supply: PowerSupply | None = None,
     fault_manager: FaultManager | None = None,
+    environment_provider: EnvironmentProvider | None = None,
+    initial_states: Mapping[str, ModuleState] | None = None,
 ) -> Simulation:
     return Simulation(
         config,
@@ -794,6 +827,8 @@ def build_simulation(
         input_provider=input_provider,
         supply=supply,
         fault_manager=fault_manager,
+        environment_provider=environment_provider,
+        initial_states=initial_states,
     )
 
 
@@ -804,6 +839,8 @@ def run_all(
     input_provider: InputProvider | None = None,
     supply: PowerSupply | None = None,
     fault_manager: FaultManager | None = None,
+    environment_provider: EnvironmentProvider | None = None,
+    initial_states: Mapping[str, ModuleState] | None = None,
 ) -> RunSummary:
     with build_simulation(
         config,
@@ -811,6 +848,8 @@ def run_all(
         input_provider=input_provider,
         supply=supply,
         fault_manager=fault_manager,
+        environment_provider=environment_provider,
+        initial_states=initial_states,
     ) as simulation:
         return simulation.run(config.duration_s)
 
@@ -823,6 +862,8 @@ def run_subsystem(
     module: Module,
     supply: PowerSupply | None = None,
     fault_manager: FaultManager | None = None,
+    environment_provider: EnvironmentProvider | None = None,
+    initial_states: Mapping[str, ModuleState] | None = None,
 ) -> RunSummary:
     if config.module_configs.keys() != {module_id}:
         raise ValueError(
@@ -834,4 +875,6 @@ def run_subsystem(
         input_provider=input_provider,
         supply=supply,
         fault_manager=fault_manager,
+        environment_provider=environment_provider,
+        initial_states=initial_states,
     )

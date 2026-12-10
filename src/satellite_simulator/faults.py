@@ -517,4 +517,56 @@ def default_fault_manager(seed: int) -> FaultManager:
                 _clear_flag(key),
             )
         )
+    for kind, component, key in (
+        ("uhf_device_failure", "UHF", "operational"),
+        ("sband_device_failure", "SBAND", "operational"),
+    ):
+        manager.register(
+            FaultDefinition(
+                kind,
+                "COMM",
+                frozenset({component}),
+                EffectDomain.PHYSICAL,
+                Hook.COMPONENT_STATE,
+                frozenset({key}),
+                _no_parameters,
+                _clear_flag(key),
+                model_version="comm-reference-v2",
+            )
+        )
+    manager.register(
+        FaultDefinition(
+            "cim_reset",
+            "COMM",
+            frozenset({"CIM"}),
+            EffectDomain.PHYSICAL,
+            Hook.COMPONENT_STATE,
+            frozenset({"reset_requested"}),
+            _no_parameters,
+            _request_reset,
+            model_version="comm-reference-v2",
+        )
+    )
+    manager.register(
+        FaultDefinition(
+            "sband_overheat",
+            "COMM",
+            frozenset({"SBAND_PAB", "SBAND_BB"}),
+            EffectDomain.PHYSICAL,
+            Hook.COMPONENT_STATE,
+            frozenset({"heating"}),
+            _no_parameters,
+            _request_heating,
+            model_version="comm-reference-v2",
+        )
+    )
     return manager
+
+
+def _request_reset(nominal: Payload, parameters: Payload, rng: Random) -> Payload:
+    # The owner exposes an entry pulse; repeated active samples do not reset again.
+    return {"reset_requested": nominal["entry"]}
+
+
+def _request_heating(nominal: Payload, parameters: Payload, rng: Random) -> Payload:
+    return {"heating": nominal["powered"]}
