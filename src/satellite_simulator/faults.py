@@ -496,6 +496,38 @@ def default_fault_manager(seed: int) -> FaultManager:
             "locked",
         ),
         (
+            "gnss_antenna_failure",
+            "OBC",
+            "GNSS.ANT",
+            Hook.COMPONENT_STATE,
+            EffectDomain.PHYSICAL,
+            "antenna_operational",
+        ),
+        (
+            "gnss_receiver_failure",
+            "OBC",
+            "GNSS",
+            Hook.COMPONENT_STATE,
+            EffectDomain.PHYSICAL,
+            "receiver_operational",
+        ),
+        (
+            "obc_no_response",
+            "OBC",
+            "MCU",
+            Hook.COMPONENT_STATE,
+            EffectDomain.PHYSICAL,
+            "responsive",
+        ),
+        (
+            "obc_command_drop",
+            "OBC",
+            "SCHEDULER",
+            Hook.COMMAND,
+            EffectDomain.PHYSICAL,
+            "allow_dispatch",
+        ),
+        (
             "cim_no_response",
             "COMM",
             "CIM",
@@ -517,6 +549,18 @@ def default_fault_manager(seed: int) -> FaultManager:
                 _clear_flag(key),
             )
         )
+    manager.register(
+        FaultDefinition(
+            "obc_dsp_failure",
+            "OBC",
+            frozenset({"MCU"}),
+            EffectDomain.PHYSICAL,
+            Hook.COMPONENT_STATE,
+            frozenset({"standby_dsp_operational", "mcu_switch_failed"}),
+            _no_parameters,
+            _obc_dsp_failure,
+        )
+    )
     for kind, component, key in (
         ("uhf_device_failure", "UHF", "operational"),
         ("sband_device_failure", "SBAND", "operational"),
@@ -561,6 +605,15 @@ def default_fault_manager(seed: int) -> FaultManager:
         )
     )
     return manager
+
+
+def _obc_dsp_failure(nominal: Payload, parameters: Payload, rng: Random) -> Payload:
+    if (
+        type(nominal.get("standby_dsp_operational")) is not bool
+        or type(nominal.get("mcu_switch_failed")) is not bool
+    ):
+        raise ValueError("obc_dsp_failure hook requires Boolean DSP status fields")
+    return {"standby_dsp_operational": False, "mcu_switch_failed": True}
 
 
 def _request_reset(nominal: Payload, parameters: Payload, rng: Random) -> Payload:

@@ -4,8 +4,9 @@
 
 This repository is a deliverable: a 1 Hz integration core for the COMM, OBC,
 EPS and ADCS models. `docs/interface-standard.md` is the model contract and
-`README.md` describes what is available today. `src/satellite_simulator/subsystems/obc.py`
-implements the OBC model; COMM, EPS and ADCS flight models do not exist yet.
+`README.md` describes what is available today. `src/satellite_simulator/subsystems/comm.py`
+and `src/satellite_simulator/subsystems/obc.py` implement the COMM and OBC
+models; EPS and ADCS flight models do not exist yet.
 
 ## Checks
 
@@ -47,8 +48,8 @@ boundaries (Astropy, pandas), with a one-line reason.
 
 ## Known gaps
 
-- No COMM, EPS or ADCS flight models, CLI, persistent checkpoint resume, or
-  `RESET_REQUIRED`/`LATCHED` fault recovery.
+- No EPS or ADCS flight models, unified full-system CLI, persistent checkpoint
+  resume, or `RESET_REQUIRED`/`LATCHED` fault recovery.
 
 ## Commits
 

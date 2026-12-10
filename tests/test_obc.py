@@ -6,6 +6,7 @@ import csv
 import io
 import unittest
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import cast
 
@@ -25,6 +26,7 @@ from satellite_simulator.interfaces import (
     HealthReport,
     ModuleConfig,
     ModuleInputs,
+    ModuleSnapshot,
     NavigationSample,
     Packet,
     PacketReceipt,
@@ -181,6 +183,166 @@ class ObcConfigValidationTests(unittest.TestCase):
         bad_units_cfg = _obc_config(telemetry_units={"only_one": "V"})
         with self.assertRaisesRegex(ValueError, "OBC_TELEMETRY_UNITS"):
             ObcModel().initialize(bad_units_cfg, RandomStreams(1, "OBC"))
+
+    def test_entry_contract_unknown_params_and_state_validation(self):
+        with self.assertRaisesRegex(ValueError, "model_id"):
+            ObcModel().initialize(
+                replace(_obc_config(), model_id="comm.reference-1hz.v2"),
+                RandomStreams(1, "OBC"),
+            )
+        with self.assertRaisesRegex(ValueError, "schema_version"):
+            ObcModel().initialize(
+                replace(_obc_config(), schema_version="0.9"),
+                RandomStreams(1, "OBC"),
+            )
+        with self.assertRaisesRegex(ValueError, "power_ports"):
+            ObcModel().initialize(
+                replace(_obc_config(), power_ports=("OBC.load",)),
+                RandomStreams(1, "OBC"),
+            )
+        with self.assertRaisesRegex(ValueError, "noise_config"):
+            ObcModel().initialize(
+                replace(_obc_config(), noise_config={"sigma": 1.0}),
+                RandomStreams(1, "OBC"),
+            )
+
+        extra_params = _obc_parameters(unknown_knob=42)
+        extra_sources = {key: ParameterSource("test", key, "u") for key in extra_params}
+        with self.assertRaisesRegex(ValueError, "unknown parameters"):
+            ObcModel().initialize(
+                ModuleConfig(
+                    "OBC",
+                    OBC_MODEL_ID,
+                    parameters=extra_params,
+                    parameter_sources=extra_sources,
+                    power_ports=("OBC.12V",),
+                    required_environment_fields=(
+                        "position_itrf_m",
+                        "velocity_itrf_m_s",
+                    ),
+                ),
+                RandomStreams(1, "OBC"),
+            )
+
+        mismatch_units = dict(OBC_TELEMETRY_UNITS)
+        mismatch_units["uptime_s"] = "ms"
+        with self.assertRaisesRegex(ValueError, "OBC_TELEMETRY_UNITS"):
+            ObcModel().initialize(
+                _obc_config(telemetry_units=mismatch_units),
+                RandomStreams(1, "OBC"),
+            )
+
+        with self.assertRaisesRegex(ValueError, "initial condition"):
+            ObcModel().initialize(
+                _obc_config(initial_conditions={"unknown_field": 1}),
+                RandomStreams(1, "OBC"),
+            )
+        with self.assertRaisesRegex(ValueError, "active_mcu"):
+            ObcModel().initialize(
+                _obc_config(initial_conditions={"active_mcu": True}),
+                RandomStreams(1, "OBC"),
+            )
+
+        obc = ObcModel()
+        snap = obc.initialize(_obc_config(), RandomStreams(1, "OBC"))
+        corrupt_state = dict(snap.state)
+        corrupt_state.pop("active_mcu")
+        with self.assertRaisesRegex(ValueError, "incompatible OBC snapshot"):
+            obc.reset(
+                ModuleSnapshot(
+                    snap.module_id,
+                    snap.state_t_s,
+                    corrupt_state,
+                    snap.next_ports,
+                    snap.rng_state,
+                    snap.schema_version,
+                )
+            )
+
+    def test_step_context_and_grant_validation(self):
+        from datetime import timedelta
+
+        from satellite_simulator.environment import Environment
+
+        obc = ObcModel()
+        obc.initialize(_obc_config(), RandomStreams(5, "OBC"))
+        env = Environment()
+        env.initialize(_orbit_env())
+        ctx0 = StepContext("ctx", 0, 0, START, env.sample(0, START))
+        t1 = START + timedelta(seconds=1)
+        ctx1 = StepContext("ctx", 1, 1, t1, env.sample(1, t1))
+
+        fm0 = default_fault_manager(5)
+        fm0.configure(())
+        frame0 = fm0.begin_step(ctx0)
+        fctx0 = fm0.for_module(frame0, "OBC")
+
+        fm1 = default_fault_manager(5)
+        fm1.configure(())
+        fm1.begin_step(ctx0)
+        fm1.end_step(())
+        frame1 = fm1.begin_step(ctx1)
+        fctx1 = fm1.for_module(frame1, "OBC")
+
+        with self.assertRaisesRegex(ValueError, "committed second"):
+            obc.estimate_power(ctx1, ModuleInputs(), fctx1)
+        with self.assertRaisesRegex(ValueError, "committed second"):
+            obc.step(
+                ctx1,
+                ModuleInputs(
+                    power_grants={
+                        "OBC.12V": PowerGrant(
+                            "OBC.12V", "12V-OBC", True, 12.54, 10.0, "nominal"
+                        )
+                    }
+                ),
+                fctx1,
+            )
+        with self.assertRaisesRegex(ValueError, "wrong power load or rail"):
+            obc.step(
+                ctx0,
+                ModuleInputs(
+                    power_grants={
+                        "OBC.12V": PowerGrant(
+                            "OBC.12V", "WRONG-RAIL", True, 12.54, 10.0, "nominal"
+                        )
+                    }
+                ),
+                fctx0,
+            )
+        with self.assertRaisesRegex(ValueError, "exactly power grant"):
+            obc.step(
+                ctx0,
+                ModuleInputs(
+                    power_grants={
+                        "OBC.12V": PowerGrant(
+                            "OBC.12V", "12V-OBC", True, 12.54, 10.0, "nominal"
+                        ),
+                        "EXTRA": PowerGrant(
+                            "EXTRA", "12V-OBC", True, 12.54, 1.0, "extra"
+                        ),
+                    }
+                ),
+                fctx0,
+            )
+
+    def test_default_fault_manager_and_register_obc_faults_idempotency(self):
+        expected = {
+            "gnss_lock_loss",
+            "gnss_antenna_failure",
+            "gnss_receiver_failure",
+            "obc_dsp_failure",
+            "obc_no_response",
+            "obc_command_drop",
+        }
+        default_fm = default_fault_manager(7)
+        self.assertTrue(expected <= default_fm.definition_manifest().keys())
+        self.assertIs(register_obc_faults(default_fm), default_fm)
+
+        bare_fm = FaultManager(7)
+        register_obc_faults(bare_fm)
+        self.assertEqual(set(bare_fm.definition_manifest().keys()), expected)
+        self.assertIs(register_obc_faults(bare_fm), bare_fm)
 
 
 class ObcNominalAndClockTests(unittest.TestCase):
@@ -834,6 +996,88 @@ class ObcCommandsPowerAndReplayTests(unittest.TestCase):
         self.assertLessEqual(s2.power_draws[0].interval_mean_power_w, 1.5)
         self.assertEqual(r1.telemetry_record, s1.telemetry_record)
         self.assertEqual(r2.telemetry_record, s2.telemetry_record)
+
+    def test_undervoltage_or_zero_power_limit_transitions_to_unpowered(self):
+        from satellite_simulator.environment import Environment
+
+        # Direct ObcModel.step(): undervoltage grant (5.0 V < 10.0 V) enters UNPOWERED.
+        obc_direct = ObcModel()
+        obc_direct.initialize(_obc_config(), RandomStreams(62, "OBC"))
+        env = Environment()
+        env.initialize(_orbit_env())
+        ctx0 = StepContext("uv", 0, 0, START, env.sample(0, START))
+        fm = default_fault_manager(62)
+        fm.configure(())
+        frame0 = fm.begin_step(ctx0)
+        res_uv = obc_direct.step(
+            ctx0,
+            ModuleInputs(
+                power_grants={
+                    "OBC.12V": PowerGrant(
+                        "OBC.12V", "12V-OBC", True, 5.0, 10.0, "undervoltage_enabled"
+                    )
+                }
+            ),
+            fm.for_module(frame0, "OBC"),
+        )
+        self.assertEqual(res_uv.telemetry["operating_state"], "UNPOWERED")
+        self.assertEqual(res_uv.power_draws[0].interval_mean_power_w, 0.0)
+        self.assertEqual(res_uv.power_draws[0].interval_mean_current_a, 0.0)
+
+        # Through build_simulation: zero power_limit_w enters UNPOWERED then resets on recovery.
+        class ZeroLimitSupply:
+            def __init__(self) -> None:
+                self.limit_w: float | None = None
+
+            def resolve_power(
+                self,
+                context,
+                attitude_truth_at_k,
+                requests,
+                commands,
+                subsystem_health,
+                faults,
+            ):
+                grants = {}
+                for req in requests:
+                    limit = (
+                        req.requested_power_w if self.limit_w is None else self.limit_w
+                    )
+                    grants[req.load_id] = PowerGrant(
+                        req.load_id,
+                        req.rail_id,
+                        True,
+                        12.54,
+                        limit,
+                        "test_zero_limit",
+                    )
+                return PowerGrantSet(context.step_index, grants, None, None, "test")
+
+        supply = ZeroLimitSupply()
+        setup = SimulationConfig(
+            START,
+            3,
+            {"OBC": _obc_config()},
+            seed=62,
+            environment_config=_orbit_env(),
+        )
+        with build_simulation(setup, modules={"OBC": ObcModel()}, supply=supply) as sim:
+            s0 = sim.step()
+            supply.limit_w = 0.0
+            s1 = sim.step()
+            supply.limit_w = None
+            s2 = sim.step()
+
+        self.assertEqual(
+            s0.telemetry_record["telemetry"]["OBC.operating_state"], "NOMINAL"
+        )
+        self.assertEqual(
+            s1.telemetry_record["telemetry"]["OBC.operating_state"], "UNPOWERED"
+        )
+        self.assertEqual(s1.power_draws[0].interval_mean_power_w, 0.0)
+        self.assertEqual(s1.power_draws[0].interval_mean_current_a, 0.0)
+        self.assertIn("power_on_reset", [ev.kind for ev in s2.events])
+        self.assertEqual(s2.telemetry_record["telemetry"]["OBC.reset_count"], 1)
 
     def test_standalone_runner_and_seeded_repeatability(self):
         setup = SimulationConfig(

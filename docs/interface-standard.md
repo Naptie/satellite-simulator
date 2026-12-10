@@ -145,12 +145,16 @@ faults change the modeled behavior. Compose compatible effects in ascending
 `AUTO` removes the external change without rewinding accumulated physical
 state. `RESET_REQUIRED` and `LATCHED` need explicit model support.
 
-The starter registry defines `gnss_lock_loss` (`OBC.GNSS`, `sensor_output`,
-`locked`), `cim_no_response` (`COMM.CIM`, `component_state`, `responsive`) and
-`uhf_link_down` (`COMM.UHF`, `link`, `available`). Each sets the named Boolean
-to `False`. Subsystem packages may register additional definitions (for example,
-`register_obc_faults` registers `gnss_antenna_failure`, `gnss_receiver_failure`,
-`obc_dsp_failure`, `obc_no_response`, and `obc_command_drop`). The owner calls
+The starter registry (`default_fault_manager`) defines all six OBC/GNSS
+definitions (`gnss_lock_loss` on `OBC.GNSS`, `gnss_antenna_failure` on
+`OBC.GNSS.ANT`, `gnss_receiver_failure` on `OBC.GNSS`, `obc_dsp_failure` and
+`obc_no_response` on `OBC.MCU`, and `obc_command_drop` on `OBC.SCHEDULER`)
+alongside all six COMM definitions (`cim_no_response` on `COMM.CIM`,
+`cim_reset` on `COMM.CIM`, `uhf_link_down` on `COMM.UHF`,
+`uhf_device_failure` on `COMM.UHF`, `sband_device_failure` on `COMM.SBAND`, and
+`sband_overheat` on `COMM.SBAND_PAB`/`COMM.SBAND_BB`). Subsystem packages may
+also expose idempotent helpers to populate a bare `FaultManager(seed)` (for
+example, `register_obc_faults`). The owner calls
 `FaultManager.apply`, uses the returned payload in its model and includes the
 returned effects in `StepResult`. Custom handlers return a patch for declared
 fields only. Bump their definition version when changing behavior; checkpoints

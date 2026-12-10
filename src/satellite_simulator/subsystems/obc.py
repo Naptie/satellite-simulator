@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from math import isfinite
 from random import Random
 from types import MappingProxyType
-from typing import Any, cast
+from typing import cast
 
 import numpy as np
 
@@ -37,6 +37,7 @@ from ..interfaces import (
     PacketReceipt,
     PortMessage,
     PowerDraw,
+    PowerGrant,
     PublicPort,
     Quality,
     RandomStreams,
@@ -50,6 +51,7 @@ from ..interfaces import (
 )
 
 OBC_MODEL_ID = "obc-lumelite-1hz-v1"
+OBC_POWER_PORTS: tuple[str, ...] = ("OBC.12V",)
 _GPS_EPOCH_UTC = datetime(1980, 1, 6, tzinfo=UTC)
 _GPS_WEEK_MS = 604_800_000
 _DISPATCH_TARGETS = ("COMM", "ADCS", "EPS")
@@ -157,6 +159,32 @@ _FROZEN_TELEMETRY_KEYS = tuple(
         "interval_mean_current_a",
     )
 )
+_OBC_STATE_KEYS: frozenset[str] = frozenset(
+    {
+        "active_mcu",
+        "gnss_powered",
+        "enter_leop",
+        "clock_offset_s",
+        "uptime_s",
+        "session_uptime_s",
+        "heartbeat_counter",
+        "reset_count",
+        "watchdog_reset_count",
+        "watchdog_timer_s",
+        "was_unpowered",
+        "original_mcu_before_fault",
+        "mcu_switch_elapsed_s",
+        "scheduled_commands",
+        "processed_command_ids",
+        "commands_executed_count",
+        "commands_dispatched_count",
+        "commands_rejected_count",
+        "downlink_packets_generated_count",
+        "downlink_packets_acked_count",
+        "last_valid_navigation",
+        "last_responsive_telemetry",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,12 +279,21 @@ def _bool_value(value: object, name: str) -> bool:
 def _parse_params(config: ModuleConfig) -> _ObcParams:
     if config.module_id != "OBC":
         raise ValueError("ObcModel requires module_id='OBC'")
-    if len(config.power_ports) != 1:
-        raise ValueError("ObcModel requires exactly one declared PCDM power port")
+    if config.model_id != OBC_MODEL_ID:
+        raise ValueError(f"ObcModel requires model_id={OBC_MODEL_ID!r}")
+    if config.schema_version != SCHEMA_VERSION:
+        raise ValueError(f"ObcModel requires schema_version={SCHEMA_VERSION!r}")
+    if set(config.power_ports) != set(OBC_POWER_PORTS):
+        raise ValueError(f"ObcModel requires power_ports={OBC_POWER_PORTS!r}")
+    if config.noise_config:
+        raise ValueError("ObcModel does not accept a separate noise_config")
     params = config.parameters
     missing = sorted(OBC_REQUIRED_PARAMETERS - params.keys())
     if missing:
         raise ValueError(f"OBC configuration is missing parameters: {missing}")
+    unknown = sorted(params.keys() - OBC_REQUIRED_PARAMETERS)
+    if unknown:
+        raise ValueError(f"OBC configuration has unknown parameters: {unknown}")
 
     rail_id = params["rail_id"]
     if not isinstance(rail_id, str) or not rail_id:
@@ -355,8 +392,8 @@ def _parse_params(config: ModuleConfig) -> _ObcParams:
             f"OBC required_environment_fields must include {sorted(required_env)}"
         )
 
-    if config.telemetry_units and config.telemetry_units.keys() != (
-        OBC_TELEMETRY_UNITS.keys()
+    if config.telemetry_units and dict(config.telemetry_units) != dict(
+        OBC_TELEMETRY_UNITS
     ):
         raise ValueError(
             "OBC telemetry_units must match OBC_TELEMETRY_UNITS when supplied"
@@ -453,14 +490,22 @@ def _add_vector_noise(rng: Random, base: Vector, std: float) -> Vector:
 def _extract_uplink_commands(inputs: ModuleInputs) -> tuple[Command, ...]:
     port = inputs.previous_ports.get("COMM", {}).get("uplink_commands")
     if isinstance(port, PortMessage) and port.valid:
-        return cast(tuple[Command, ...], port.payload)
+        if not isinstance(port.payload, tuple):
+            raise ValueError("COMM.uplink_commands requires a tuple of Command")
+        if any(not isinstance(item, Command) for item in port.payload):
+            raise TypeError("COMM.uplink_commands requires Command values")
+        return port.payload
     return ()
 
 
 def _extract_downlink_receipts(inputs: ModuleInputs) -> tuple[PacketReceipt, ...]:
     port = inputs.previous_ports.get("COMM", {}).get("downlink_receipts")
     if isinstance(port, PortMessage) and port.valid:
-        return cast(tuple[PacketReceipt, ...], port.payload)
+        if not isinstance(port.payload, tuple):
+            raise ValueError("COMM.downlink_receipts requires a tuple of PacketReceipt")
+        if any(not isinstance(item, PacketReceipt) for item in port.payload):
+            raise TypeError("COMM.downlink_receipts requires PacketReceipt values")
+        return port.payload
     return ()
 
 
@@ -489,16 +534,21 @@ def _build_initial_state(
     initial_conditions: Mapping[str, object],
     override: ModuleState | None,
 ) -> dict[str, object]:
+    if not initial_conditions.keys() <= _OBC_STATE_KEYS:
+        raise ValueError("unsupported OBC initial condition")
+    if override is not None and not override.keys() <= _OBC_STATE_KEYS:
+        raise ValueError("unsupported OBC initial state")
     source: Mapping[str, object] = (
         override if override is not None else initial_conditions
     )
-    active_mcu = int(cast(int, source.get("active_mcu", 1)))
+    active_mcu = _int_param({"active_mcu": source.get("active_mcu", 1)}, "active_mcu")
     if active_mcu not in (1, 2):
         raise ValueError("active_mcu must be 1 or 2")
     gnss_powered = _bool_value(source.get("gnss_powered", True), "gnss_powered")
     enter_leop = _bool_value(source.get("enter_leop", False), "enter_leop")
-    clock_offset_s = float(cast(float, source.get("clock_offset_s", 0.0)))
-    require_number(clock_offset_s, "clock_offset_s")
+    clock_offset_s = _float_param(
+        {"clock_offset_s": source.get("clock_offset_s", 0.0)}, "clock_offset_s"
+    )
     uptime_s = _int_param(
         {"uptime_s": source.get("uptime_s", 0)}, "uptime_s", minimum=0
     )
@@ -520,6 +570,31 @@ def _build_initial_state(
         "watchdog_reset_count",
         minimum=0,
     )
+    raw_orig_mcu = source.get("original_mcu_before_fault")
+    if raw_orig_mcu is not None and (
+        type(raw_orig_mcu) is not int or raw_orig_mcu not in (1, 2)
+    ):
+        raise ValueError("original_mcu_before_fault must be None, 1, or 2")
+    raw_sched = source.get("scheduled_commands", ())
+    if (
+        isinstance(raw_sched, (str, bytes))
+        or not isinstance(raw_sched, Sequence)
+        or any(not isinstance(item, Command) for item in raw_sched)
+    ):
+        raise ValueError("scheduled_commands must be a sequence of Command")
+    raw_proc = source.get("processed_command_ids", ())
+    if (
+        isinstance(raw_proc, (str, bytes))
+        or not isinstance(raw_proc, Sequence)
+        or any(not isinstance(item, str) or not item for item in raw_proc)
+    ):
+        raise ValueError("processed_command_ids must be a sequence of nonempty strings")
+    last_valid_nav = source.get("last_valid_navigation")
+    if last_valid_nav is not None and not isinstance(last_valid_nav, Mapping):
+        raise ValueError("last_valid_navigation must be a mapping or None")
+    last_resp_telem = source.get("last_responsive_telemetry")
+    if last_resp_telem is not None and not isinstance(last_resp_telem, Mapping):
+        raise ValueError("last_responsive_telemetry must be a mapping or None")
     return {
         "active_mcu": active_mcu,
         "gnss_powered": gnss_powered,
@@ -538,18 +613,14 @@ def _build_initial_state(
         "was_unpowered": _bool_value(
             source.get("was_unpowered", False), "was_unpowered"
         ),
-        "original_mcu_before_fault": source.get("original_mcu_before_fault"),
+        "original_mcu_before_fault": raw_orig_mcu,
         "mcu_switch_elapsed_s": _int_param(
             {"mcu_switch_elapsed_s": source.get("mcu_switch_elapsed_s", 0)},
             "mcu_switch_elapsed_s",
             minimum=0,
         ),
-        "scheduled_commands": tuple(
-            cast(Sequence[Command], source.get("scheduled_commands", ()))
-        ),
-        "processed_command_ids": tuple(
-            sorted(cast(Sequence[str], source.get("processed_command_ids", ())))
-        ),
+        "scheduled_commands": tuple(raw_sched),
+        "processed_command_ids": tuple(sorted(raw_proc)),
         "commands_executed_count": _int_param(
             {"commands_executed_count": source.get("commands_executed_count", 0)},
             "commands_executed_count",
@@ -583,8 +654,8 @@ def _build_initial_state(
             "downlink_packets_acked_count",
             minimum=0,
         ),
-        "last_valid_navigation": source.get("last_valid_navigation"),
-        "last_responsive_telemetry": source.get("last_responsive_telemetry"),
+        "last_valid_navigation": last_valid_nav,
+        "last_responsive_telemetry": last_resp_telem,
     }
 
 
@@ -675,6 +746,10 @@ def _stale_or_invalid_nav(
 class ObcModel:
     """1 Hz OBC subsystem model (MCU redundancy, local clock, commands, HK, GNSS)."""
 
+    MODEL_ID = OBC_MODEL_ID
+    TELEMETRY_UNITS = OBC_TELEMETRY_UNITS
+    POWER_PORTS = OBC_POWER_PORTS
+
     def __init__(self) -> None:
         self._config: ModuleConfig | None = None
         self._params: _ObcParams | None = None
@@ -738,8 +813,10 @@ class ObcModel:
             if (
                 initial_state.module_id != "OBC"
                 or initial_state.schema_version != config.schema_version
+                or initial_state.state.keys() != _OBC_STATE_KEYS
             ):
                 raise ValueError("incompatible OBC snapshot")
+            _build_initial_state({}, initial_state.state)
             rng.set_state(initial_state.rng_state)
             self._committed = initial_state
             return initial_state
@@ -756,10 +833,21 @@ class ObcModel:
         self._committed = snapshot
         return snapshot
 
+    @staticmethod
+    def _check_context(
+        context: StepContext, faults: FaultContext, committed: ModuleSnapshot
+    ) -> None:
+        if committed.state_t_s != context.t_s or (faults.module_id, faults.t_s) != (
+            "OBC",
+            context.t_s,
+        ):
+            raise ValueError("OBC context must match its committed second")
+
     def estimate_power(
         self, context: StepContext, inputs: ModuleInputs, faults: FaultContext
     ) -> Sequence[LoadRequest]:
         _, params, _, committed = self._require_initialized()
+        self._check_context(context, faults, committed)
         state = committed.state
         k = context.t_s
 
@@ -851,13 +939,16 @@ class ObcModel:
     def step(
         self, context: StepContext, inputs: ModuleInputs, faults: FaultContext
     ) -> StepResult:
-        _, params, rng, _ = self._require_initialized()
+        _, params, rng, committed = self._require_initialized()
+        self._check_context(context, faults, committed)
         if self._pending is not None:
             raise RuntimeError("ObcModel cannot step again before commit or reset")
 
-        if params.load_id not in inputs.power_grants:
-            raise ValueError(f"OBC missing power grant for {params.load_id}")
+        if set(inputs.power_grants) != {params.load_id}:
+            raise ValueError(f"OBC requires exactly power grant {params.load_id!r}")
         grant = inputs.power_grants[params.load_id]
+        if grant.load_id != params.load_id or grant.rail_id != params.rail_id:
+            raise ValueError(f"{params.load_id}: wrong power load or rail")
 
         prior_rng_state = rng.get_state()
         try:
@@ -891,7 +982,7 @@ class ObcModel:
         context: StepContext,
         inputs: ModuleInputs,
         faults: FaultContext,
-        grant: Any,
+        grant: PowerGrant,
         params: _ObcParams,
         rng: RandomStreams,
     ) -> StepResult:
@@ -925,7 +1016,11 @@ class ObcModel:
         peer_health, peer_unresponsive_count = _peer_health_summary(inputs)
 
         # Unpowered branch: simulated power loss (not a runtime exception).
-        if not grant.enabled:
+        if (
+            not grant.enabled
+            or grant.voltage_v < params.min_operating_voltage_v
+            or grant.power_limit_w <= 0.0
+        ):
             if not bool(state["was_unpowered"]):
                 emit(
                     "power_loss",
@@ -1942,7 +2037,7 @@ class ObcModel:
                 Packet(
                     f"obc-hk-{k}-{pkt_gen_count}",
                     "OBC",
-                    "GROUND",
+                    "ground",
                     k,
                     params.hk_packet_size_bytes,
                     {
@@ -2115,9 +2210,9 @@ def _dsp_failure_handler(nominal: Payload, parameters: Payload, rng: Random) -> 
 def register_obc_faults(manager: FaultManager) -> FaultManager:
     """Register the 6 OBC and GNSS fault definitions on a FaultManager.
 
-    Idempotently skips any fault type already present in ``manager`` (for
-    example ``gnss_lock_loss`` from ``default_fault_manager``) because
-    ``FaultManager.register()`` rejects duplicate definitions.
+    ``default_fault_manager`` already registers all 6 OBC and GNSS faults;
+    this helper idempotently populates bare ``FaultManager(seed)`` instances
+    and skips definitions already present in ``manager``.
     """
     manifest = manager.definition_manifest()
     definitions = (

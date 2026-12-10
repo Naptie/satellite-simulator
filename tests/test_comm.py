@@ -355,6 +355,8 @@ class CommTests(unittest.TestCase):
         self.assertEqual(stale.events[0].kind, "input_ignored")
 
     def test_reset_restores_initial_state_and_rejects_wrong_model(self):
+        with self.assertRaises(RuntimeError):
+            COMM().reset()
         initial = self.model.get_state()
         self.advance(0, inputs(packets=(packet(),)))
         self.assertEqual(json_value(self.model.reset()), json_value(initial))

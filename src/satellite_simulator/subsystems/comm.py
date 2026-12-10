@@ -969,6 +969,8 @@ class COMM:
     def reset(
         self, initial_state: ModuleSnapshot | ModuleState | None = None
     ) -> ModuleSnapshot:
+        if self._snapshot is None and not hasattr(self, "_initial"):
+            raise RuntimeError("initialize COMM before use")
         if initial_state is None:
             saved = self._initial
         elif isinstance(initial_state, ModuleSnapshot):
