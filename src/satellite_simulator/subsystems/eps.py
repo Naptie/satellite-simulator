@@ -6,17 +6,24 @@ zero-based in reference/system_simulator; no reference files are read at runtime
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
 from math import cos, exp, isclose, radians, sqrt
 from random import Random
 from types import MappingProxyType
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
-from ..faults import FaultContext, FaultEffect, FaultManager, Hook, register_eps_faults
+from ..faults import (
+    FaultContext,
+    FaultEffect,
+    FaultManager,
+    Hook,
+    register_eps_faults,
+    register_pcdm_faults,
+)
 from ..interfaces import (
     SCHEMA_VERSION,
     AttitudeTruth,
@@ -42,8 +49,34 @@ from ..interfaces import (
     stable_seed,
 )
 from ..simulator import IdealPowerSupply
+from .pcdm import (
+    EPS_FULL_MODEL_ID,
+    PCDM_DEFAULT_RETRY_PERIOD_S,
+    PCDM_FLIGHT_SOURCE,
+    PCDM_SOURCE,
+    PCDM_TELEMETRY_UNITS,
+    PcdmController,
+    PcdmFrame,
+    PcdmModeThresholds,
+    PcdmRailSpec,
+    PcdmState,
+    default_lumelite_rails,
+    mode_thresholds_from_dict,
+    mode_thresholds_to_dict,
+    rail_spec_from_dict,
+    rail_spec_to_dict,
+)
 
-__all__ = ["EPS", "eps_config", "register_eps_faults", "soc_voltage_interpolation"]
+__all__ = [
+    "EPS",
+    "EPS_FULL_MODEL_ID",
+    "EPS_FULL_TELEMETRY_UNITS",
+    "eps_config",
+    "eps_full_config",
+    "register_eps_faults",
+    "register_pcdm_faults",
+    "soc_voltage_interpolation",
+]
 
 MODEL_ID = "eps.generation-storage.reference-1hz.v1"
 SOURCE = "reference/system_simulator/FullSatDataGeneration.ipynb cells[1,2,6,8,9]"
@@ -171,6 +204,11 @@ TELEMETRY_UNITS = MappingProxyType(
 )
 
 
+EPS_FULL_TELEMETRY_UNITS: Mapping[str, str] = MappingProxyType(
+    {**TELEMETRY_UNITS, **PCDM_TELEMETRY_UNITS}
+)
+
+
 def eps_config(
     rail_voltages_v: Mapping[str, float] | None = None,
     *,
@@ -201,6 +239,64 @@ def eps_config(
         else ("eclipse", "sun_direction_gcrf_unit"),
         initial_conditions=initial_conditions or {},
         telemetry_units=TELEMETRY_UNITS,
+    )
+
+
+def eps_full_config(
+    rails: Sequence[PcdmRailSpec] | None = None,
+    *,
+    rail_source: str | None = None,
+    notebook_pointing: bool = True,
+    pwr_fault_retry_period_s: int = PCDM_DEFAULT_RETRY_PERIOD_S,
+    mode_thresholds: PcdmModeThresholds | None = None,
+    mode_source: str | None = None,
+    initial_conditions: ModuleState | None = None,
+) -> ModuleConfig:
+    """Build the full AOM/BMM + PCDM EPS configuration with explicit provenance."""
+    resolved_rails = tuple(rails) if rails is not None else default_lumelite_rails()
+    if not resolved_rails:
+        raise ValueError("full EPS requires at least one configured PCDM rail")
+    if rails is not None and not rail_source:
+        raise ValueError("custom PCDM rails require an explicit rail_source")
+    if mode_thresholds is not None and not mode_source:
+        raise ValueError("mode_thresholds requires an explicit mode_source")
+    require_int(pwr_fault_retry_period_s, "pwr_fault_retry_period_s", minimum=0)
+    serialized_rails = tuple(rail_spec_to_dict(spec) for spec in resolved_rails)
+    serialized_modes = (
+        None if mode_thresholds is None else mode_thresholds_to_dict(mode_thresholds)
+    )
+    return ModuleConfig(
+        "EPS",
+        EPS_FULL_MODEL_ID,
+        parameters={
+            "rails": serialized_rails,
+            "notebook_pointing": notebook_pointing,
+            "pwr_fault_retry_period_s": pwr_fault_retry_period_s,
+            "mode_thresholds": serialized_modes,
+        },
+        parameter_sources={
+            "rails": ParameterSource(
+                rail_source or f"{PCDM_SOURCE}; {PCDM_FLIGHT_SOURCE}",
+                "PcdmRailSpec[]",
+                "V/A",
+            ),
+            "notebook_pointing": ParameterSource(
+                SOURCE, "adcs_point_error, sunfov", "1"
+            ),
+            "pwr_fault_retry_period_s": ParameterSource(
+                PCDM_FLIGHT_SOURCE, "EPS_PCDM_PWR-FLT-RETRY-PERIOD", "s"
+            ),
+            "mode_thresholds": ParameterSource(
+                mode_source or (PCDM_FLIGHT_SOURCE if mode_thresholds else "disabled"),
+                "M1/M2/M3_ENTRY/EXIT",
+                "V",
+            ),
+        },
+        required_environment_fields=("eclipse",)
+        if notebook_pointing
+        else ("eclipse", "sun_direction_gcrf_unit"),
+        initial_conditions=initial_conditions or {},
+        telemetry_units=EPS_FULL_TELEMETRY_UNITS,
     )
 
 
@@ -247,7 +343,9 @@ class _State:
         )
 
     @classmethod
-    def restore(cls, state: ModuleState) -> _State:
+    def restore(
+        cls, state: ModuleState, *, expected_model_id: str = MODEL_ID
+    ) -> _State:
         data: dict[str, Any] = dict(state)
         if data.keys() != cls.__dataclass_fields__.keys():
             raise ValueError("incomplete EPS state")
@@ -259,7 +357,7 @@ class _State:
                 require_int(value, key, minimum=0)
         saved = cls(**data)
         if (
-            saved.model_id != MODEL_ID
+            saved.model_id != expected_model_id
             or type(saved.isHeat) is not bool
             or saved.cell_balance_status > Batt_num
             or not SP_range[0] <= saved.AOM_SP_T_Now <= SP_range[1]
@@ -270,7 +368,9 @@ class _State:
         return saved
 
 
-def _initial_state(config: ModuleConfig, rng: RandomStreams) -> _State:
+def _initial_state(
+    config: ModuleConfig, rng: RandomStreams, *, model_id: str = MODEL_ID
+) -> _State:
     initial = config.initial_conditions
     if initial.keys() - {"batt_soc", "Cell_Temp", "AOM_SP_T_Now", "isHeat"}:
         raise ValueError("unknown EPS initial condition")
@@ -294,9 +394,11 @@ def _initial_state(config: ModuleConfig, rng: RandomStreams) -> _State:
         aom_session_uptime=rng.initial.randint(0, 2),
         aom_freertos_session_uptime=rng.initial.randint(0, 2),
         aom_total_uptime=rng.initial.randint(0, 2),
+        model_id=model_id,
     )
     return _State.restore(
-        {**asdict(state), **{k: v for k, v in initial.items() if k != "batt_soc"}}
+        {**asdict(state), **{k: v for k, v in initial.items() if k != "batt_soc"}},
+        expected_model_id=model_id,
     )
 
 
@@ -592,6 +694,7 @@ class _Frame:
     eff_discharge: float
     eff_charge: float
     internal_w: float
+    pcdm_frame: PcdmFrame | None = None
 
 
 def _settle(frame: _Frame, state: _State, load_w: float) -> dict[str, float]:
@@ -743,7 +846,13 @@ def _reports(
 
 
 def _ports(
-    k: int, available: int, state: _State, powered: bool, telemetry: ModuleState
+    k: int,
+    available: int,
+    state: _State,
+    powered: bool,
+    telemetry: ModuleState,
+    *,
+    power_cycle_port: PortMessage | None = None,
 ) -> dict[str, PublicPort]:
     quality = Quality.VALID if powered else Quality.INVALID
     status = "ON" if powered else "OFF"
@@ -769,31 +878,64 @@ def _ports(
             if key.startswith("EPS_") and "DoNotUse" not in key and value is not None
         }
         ports["telemetry"] = PortMessage("EPS", k, available, powered, quality, reports)
+        supply_payload: dict[str, object] = {
+            "powered": powered,
+            "pack_voltage_v": telemetry["pack_voltage_v"],
+            "generation_power_w": telemetry["interval_mean_generation_power_w"],
+        }
+        if "pcdm_op_mode" in telemetry:
+            supply_payload["pcdm_op_mode"] = telemetry["pcdm_op_mode"]
+            supply_payload["unreg_voltage_v"] = telemetry["pcdm_unreg_voltage_v"]
+            supply_payload["active_rail_count"] = telemetry["pcdm_active_rail_count"]
         ports["supply_status"] = PortMessage(
             "EPS",
             k,
             available,
             True,
             Quality.VALID,
-            {
-                "powered": powered,
-                "pack_voltage_v": telemetry["pack_voltage_v"],
-                "generation_power_w": telemetry["interval_mean_generation_power_w"],
-            },
+            supply_payload,
         )
+    if power_cycle_port is not None:
+        ports["power_cycle_events"] = power_cycle_port
     return ports
 
 
 class EPS:
-    """AOM/BMM model with fixed scenario rails and one-second energy settlement."""
+    """AOM/BMM model with optional PCDM distribution and one-second settlement."""
 
     MODEL_ID = MODEL_ID
+    FULL_MODEL_ID = EPS_FULL_MODEL_ID
     TELEMETRY_UNITS = TELEMETRY_UNITS
+    FULL_TELEMETRY_UNITS = EPS_FULL_TELEMETRY_UNITS
 
     def __init__(self) -> None:
         self._snapshot: ModuleSnapshot | None = None
         self._frame: _Frame | None = None
-        self._pending: tuple[StepResult, _State] | None = None
+        self._pending: tuple[StepResult, _State, PcdmState | None] | None = None
+        self._pcdm: PcdmController | None = None
+        self._pcdm_state: PcdmState | None = None
+        self._model_id: str = MODEL_ID
+
+    def _serialize_state(
+        self, gen_state: _State, pcdm_state: PcdmState | None
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = asdict(gen_state)
+        if pcdm_state is not None:
+            payload["pcdm"] = pcdm_state.to_dict()
+        return payload
+
+    def _restore_state(self, raw_state: ModuleState) -> tuple[_State, PcdmState | None]:
+        if self._pcdm is None:
+            return _State.restore(raw_state, expected_model_id=MODEL_ID), None
+        data = dict(raw_state)
+        if "pcdm" not in data:
+            raise ValueError("full EPS state requires pcdm section")
+        raw_pcdm = data.pop("pcdm")
+        if not isinstance(raw_pcdm, Mapping):
+            raise TypeError("pcdm state must be a mapping")
+        gen_state = _State.restore(data, expected_model_id=EPS_FULL_MODEL_ID)
+        pcdm_state = PcdmState.from_dict(raw_pcdm, set(self._pcdm.rail_ids))
+        return gen_state, pcdm_state
 
     def initialize(
         self,
@@ -801,46 +943,106 @@ class EPS:
         rng: RandomStreams,
         initial_state: ModuleState | None = None,
     ) -> ModuleSnapshot:
-        if (config.module_id, config.model_id, config.schema_version) != (
-            "EPS",
-            MODEL_ID,
-            SCHEMA_VERSION,
-        ):
-            raise ValueError("EPS requires its declared module, model and schema")
-        if (
-            config.noise_config
-            or config.power_ports
-            or config.telemetry_units != TELEMETRY_UNITS
-        ):
-            raise ValueError(
-                "EPS requires its reference telemetry schema and internal loads"
+        if (config.module_id, config.schema_version) != ("EPS", SCHEMA_VERSION):
+            raise ValueError("EPS requires its declared module and schema")
+        if config.noise_config or config.power_ports:
+            raise ValueError("EPS requires internal loads and no noise_config")
+        if config.model_id == MODEL_ID:
+            if config.telemetry_units != TELEMETRY_UNITS:
+                raise ValueError(
+                    "EPS requires its reference telemetry schema and internal loads"
+                )
+            if config.parameters.keys() != {"rail_voltages_v", "notebook_pointing"}:
+                raise ValueError("invalid EPS parameters")
+            rails, pointing = (
+                config.parameters["rail_voltages_v"],
+                config.parameters["notebook_pointing"],
             )
-        if config.parameters.keys() != {"rail_voltages_v", "notebook_pointing"}:
-            raise ValueError("invalid EPS parameters")
-        rails, pointing = (
-            config.parameters["rail_voltages_v"],
-            config.parameters["notebook_pointing"],
-        )
-        if not isinstance(rails, Mapping) or type(pointing) is not bool:
-            raise ValueError("invalid EPS rail or pointing parameters")
-        if (
-            config.parameter_sources["rail_voltages_v"].unit != "V"
-            or config.parameter_sources["notebook_pointing"].unit != "1"
-        ):
-            raise ValueError("invalid EPS parameter units")
-        required = {"eclipse"} if pointing else {"eclipse", "sun_direction_gcrf_unit"}
-        if not required.issubset(config.required_environment_fields):
-            raise ValueError(
-                "EPS configuration must declare its required environment fields"
+            if not isinstance(rails, Mapping) or type(pointing) is not bool:
+                raise ValueError("invalid EPS rail or pointing parameters")
+            if (
+                config.parameter_sources["rail_voltages_v"].unit != "V"
+                or config.parameter_sources["notebook_pointing"].unit != "1"
+            ):
+                raise ValueError("invalid EPS parameter units")
+            required = (
+                {"eclipse"} if pointing else {"eclipse", "sun_direction_gcrf_unit"}
             )
-        self._rails = IdealPowerSupply(rails)
-        self._notebook_pointing = pointing
-        state = _initial_state(config, rng)
-        if initial_state is not None:
-            state = _State.restore(initial_state)
+            if not required.issubset(config.required_environment_fields):
+                raise ValueError(
+                    "EPS configuration must declare its required environment fields"
+                )
+            self._rails: IdealPowerSupply | None = IdealPowerSupply(rails)
+            self._pcdm = None
+            self._model_id = MODEL_ID
+            self._notebook_pointing = pointing
+            state = _initial_state(config, rng, model_id=MODEL_ID)
+            pcdm_state: PcdmState | None = None
+            if initial_state is not None:
+                state, pcdm_state = self._restore_state(initial_state)
+        elif config.model_id == EPS_FULL_MODEL_ID:
+            if config.telemetry_units != EPS_FULL_TELEMETRY_UNITS:
+                raise ValueError("full EPS requires EPS_FULL_TELEMETRY_UNITS")
+            expected_keys = {
+                "rails",
+                "notebook_pointing",
+                "pwr_fault_retry_period_s",
+                "mode_thresholds",
+            }
+            if config.parameters.keys() != expected_keys:
+                raise ValueError("invalid full EPS parameters")
+            raw_rails = config.parameters["rails"]
+            pointing = config.parameters["notebook_pointing"]
+            retry_s = config.parameters["pwr_fault_retry_period_s"]
+            raw_modes = config.parameters["mode_thresholds"]
+            if not isinstance(raw_rails, (tuple, list)) or not raw_rails:
+                raise ValueError("full EPS requires a non-empty sequence of rails")
+            if type(pointing) is not bool:
+                raise ValueError("notebook_pointing must be a boolean")
+            require_int(cast(int, retry_s), "pwr_fault_retry_period_s", minimum=0)
+            rail_specs = tuple(
+                rail_spec_from_dict(cast(Mapping[str, object], item))
+                for item in raw_rails
+            )
+            mode_thresholds = (
+                None
+                if raw_modes is None
+                else mode_thresholds_from_dict(cast(Mapping[str, object], raw_modes))
+            )
+            if (
+                config.parameter_sources["notebook_pointing"].unit != "1"
+                or config.parameter_sources["pwr_fault_retry_period_s"].unit != "s"
+            ):
+                raise ValueError("invalid full EPS parameter units")
+            required = (
+                {"eclipse"} if pointing else {"eclipse", "sun_direction_gcrf_unit"}
+            )
+            if not required.issubset(config.required_environment_fields):
+                raise ValueError(
+                    "EPS configuration must declare its required environment fields"
+                )
+            self._rails = None
+            self._pcdm = PcdmController(
+                rail_specs,
+                pwr_fault_retry_period_s=cast(int, retry_s),
+                mode_thresholds=mode_thresholds,
+            )
+            self._model_id = EPS_FULL_MODEL_ID
+            self._notebook_pointing = pointing
+            state = _initial_state(config, rng, model_id=EPS_FULL_MODEL_ID)
+            pcdm_state = self._pcdm.initial_state()
+            if initial_state is not None:
+                state, pcdm_state = self._restore_state(initial_state)
+        else:
+            raise ValueError(f"unsupported EPS model_id: {config.model_id}")
+
         self._rng = rng
         self._initial = ModuleSnapshot(
-            "EPS", 0, asdict(state), _ports(0, 0, state, True, {}), rng.get_state()
+            "EPS",
+            0,
+            self._serialize_state(state, pcdm_state),
+            _ports(0, 0, state, True, {}),
+            rng.get_state(),
         )
         return self.reset()
 
@@ -859,17 +1061,18 @@ class EPS:
         elif isinstance(initial_state, ModuleSnapshot):
             saved = initial_state
         else:
-            state = _State.restore(initial_state)
+            state, pcdm_state = self._restore_state(initial_state)
             saved = replace(
                 self._initial,
-                state=asdict(state),
+                state=self._serialize_state(state, pcdm_state),
                 next_ports=_ports(0, 0, state, True, {}),
             )
         if saved.module_id != "EPS" or saved.schema_version != SCHEMA_VERSION:
             raise ValueError("incompatible EPS snapshot")
-        restored = _State.restore(saved.state)
+        restored, restored_pcdm = self._restore_state(saved.state)
         self._rng.set_state(saved.rng_state)
         self._state = restored
+        self._pcdm_state = restored_pcdm
         self._snapshot, self._frame, self._pending = saved, None, None
         return saved
 
@@ -918,28 +1121,66 @@ class EPS:
         raw = {name: rng.randint(*bounds) for name, bounds in channel_ranges.items()}
         raw["EPS_BMM_I_PS_12V_HEATER"] = rng.randint(*heater_ranges[isHeat])
         AOM_Power, BMM_Power = _internal_power(raw, rng)
-        internal = AOM_Power + (0 if bmm.off else BMM_Power)
         eff_charge = rng.randint(EPS_ChargeDis_min, EPS_ChargeDis_max) / 100
         eff_discharge = rng.randint(EPS_ChargeDis_min, EPS_ChargeDis_max) / 100
         budget = (array.Power_Gen + cells.max_discharge_w) * eff_discharge
-        powered = not bmm.off and budget >= internal
-        # The generation/storage boundary supplies configured rails as a group.
-        # The distribution model owns switching and load-priority policies.
-        rails = self._rails.resolve_power(
-            context, attitude_truth_at_k, requests, commands, subsystem_health, faults
-        )
-        requested = sum(grant.power_limit_w for grant in rails.grants.values())
-        grants = rails.grants
-        reason = "eps_reference"
-        if not powered or requested > budget - internal:
-            reason = "bmm_off" if bmm.off else "insufficient_energy"
-            grants = {
-                key: replace(
-                    grant, enabled=False, voltage_v=0, power_limit_w=0, reason=reason
-                )
-                for key, grant in grants.items()
-            }
-        plan = PowerGrantSet(k, grants, array.Power_Gen, internal, reason)
+
+        pcdm_frame: PcdmFrame | None = None
+        if self._pcdm is None:
+            internal = AOM_Power + (0 if bmm.off else BMM_Power)
+            powered = not bmm.off and budget >= internal
+            assert self._rails is not None
+            # The generation/storage boundary supplies configured rails as a group.
+            # The distribution model owns switching and load-priority policies.
+            rails = self._rails.resolve_power(
+                context,
+                attitude_truth_at_k,
+                requests,
+                commands,
+                subsystem_health,
+                faults,
+            )
+            requested = sum(grant.power_limit_w for grant in rails.grants.values())
+            grants = rails.grants
+            reason = "eps_reference"
+            if not powered or requested > budget - internal:
+                reason = "bmm_off" if bmm.off else "insufficient_energy"
+                grants = {
+                    key: replace(
+                        grant,
+                        enabled=False,
+                        voltage_v=0,
+                        power_limit_w=0,
+                        reason=reason,
+                    )
+                    for key, grant in grants.items()
+                }
+            plan = PowerGrantSet(k, grants, array.Power_Gen, internal, reason)
+        else:
+            assert self._pcdm_state is not None
+            pcdm_w, raw_3v3 = self._pcdm.internal_power_and_raw(state.sample_seed, k)
+            internal = AOM_Power + (0.0 if bmm.off else (BMM_Power + pcdm_w))
+            powered = not bmm.off and budget >= internal
+            available_external_w = max(0.0, budget - internal) if powered else 0.0
+            pack_voltage_v = sum(state.Batt_V_now) / 1000.0
+            pcdm_frame = self._pcdm.plan(
+                k=k,
+                state=self._pcdm_state,
+                sample_seed=state.sample_seed,
+                requests=requests,
+                commands=commands,
+                faults=faults,
+                bus_powered=powered,
+                bmm_off=bmm.off,
+                pack_voltage_v=pack_voltage_v,
+                available_external_w=available_external_w,
+                generation_power_w=array.Power_Gen,
+                total_internal_power_w=internal,
+                pcdm_internal_w=pcdm_w,
+                raw_3v3=raw_3v3,
+            )
+            plan = pcdm_frame.plan
+
         self._frame = _Frame(
             plan,
             array,
@@ -952,6 +1193,7 @@ class EPS:
             eff_discharge,
             eff_charge,
             min(internal, budget),
+            pcdm_frame=pcdm_frame,
         )
         return plan
 
@@ -989,18 +1231,57 @@ class EPS:
                     frame.internal_w == 0 and name.startswith("EPS_AOM_")
                 ):
                     quality[name] = Quality.INVALID
-        events = [
-            Event(
-                f"EPS:{k}:reject:{i}",
-                k,
-                "EPS",
-                "BMM",
-                "command_rejected",
-                "WARNING",
-                {"command_id": cmd.command_id, "reason": "unsupported_command"},
+
+        events: list[Event] = []
+        detected_list: list[str] = (
+            [bmm.fault_id] if bmm.temperature > 80 and bmm.fault_id else []
+        )
+        effects: tuple[FaultEffect, ...] = frame.array.effects + bmm.effects
+        next_pcdm_state: PcdmState | None = None
+        power_cycle_port: PortMessage | None = None
+
+        if self._pcdm is None:
+            events.extend(
+                Event(
+                    f"EPS:{k}:reject:{i}",
+                    k,
+                    "EPS",
+                    "BMM",
+                    "command_rejected",
+                    "WARNING",
+                    {"command_id": cmd.command_id, "reason": "unsupported_command"},
+                )
+                for i, cmd in enumerate(inputs.commands)
             )
-            for i, cmd in enumerate(inputs.commands)
-        ]
+        else:
+            assert self._pcdm_state is not None and frame.pcdm_frame is not None
+            actual_draws_by_load = {
+                draw.load_id: draw.interval_mean_power_w
+                for draw in inputs.actual_power_draws
+            }
+            bmm_unreg_mv = float(cast(int, telemetry["EPS_BMM_V_PS_UNREG"]))
+            pcdm_result = self._pcdm.settle_and_advance(
+                frame=frame.pcdm_frame,
+                state=self._pcdm_state,
+                sample_seed=state.sample_seed,
+                disturbance_seed=state.disturbance_seed,
+                bmm_unreg_mv=bmm_unreg_mv,
+                delivered_load_w=load_w,
+                total_spacecraft_w=load_w + frame.internal_w,
+                bus_powered=frame.powered,
+                actual_draws_by_load=actual_draws_by_load,
+                faults=faults,
+            )
+            telemetry.update(pcdm_result.telemetry)
+            quality.update(pcdm_result.quality)
+            events.extend(pcdm_result.events)
+            for fid in pcdm_result.detected_fault_ids:
+                if fid not in detected_list:
+                    detected_list.append(fid)
+            effects = effects + pcdm_result.effects
+            next_pcdm_state = pcdm_result.next_state
+            power_cycle_port = pcdm_result.power_cycle_port
+
         if bmm.reset and bmm.fault_id:
             events.append(
                 Event(
@@ -1013,20 +1294,26 @@ class EPS:
                     cause_fault_ids=(bmm.fault_id,),
                 )
             )
-        detected = (bmm.fault_id,) if bmm.temperature > 80 and bmm.fault_id else ()
         result = StepResult(
             "EPS",
             k,
             k + 1,
             telemetry,
             quality,
-            asdict(next_state),
-            _ports(k, k + 1, next_state, frame.powered, telemetry),
+            self._serialize_state(next_state, next_pcdm_state),
+            _ports(
+                k,
+                k + 1,
+                next_state,
+                frame.powered,
+                telemetry,
+                power_cycle_port=power_cycle_port,
+            ),
             events=tuple(events),
-            fault_effects=frame.array.effects + bmm.effects,
-            detected_fault_ids=detected,
+            fault_effects=effects,
+            detected_fault_ids=tuple(detected_list),
         )
-        self._pending = result, next_state
+        self._pending = result, next_state, next_pcdm_state
         return result
 
     def commit(self, result: StepResult) -> ModuleSnapshot:
@@ -1040,5 +1327,6 @@ class EPS:
             self.get_state().rng_state,
         )
         self._state = self._pending[1]
+        self._pcdm_state = self._pending[2]
         self._snapshot, self._pending, self._frame = snapshot, None, None
         return snapshot

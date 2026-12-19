@@ -1,10 +1,11 @@
 # Satellite System Simulator
 
 A 1 Hz integration core for the **COMM, OBC, EPS and ADCS** models of the
-STAR Centre satellite digital twin. The Python API includes COMM, OBC and the
-EPS generation and storage model. COMM also has a paired-comparison CLI.
-PCDM distribution and protection, the ADCS flight model and a unified
-full-system CLI remain pending.
+STAR Centre satellite digital twin. The Python API includes COMM, OBC, and the
+full EPS model (AOM/BMM generation and storage plus PCDM distribution, switching,
+overcurrent protection and voltage-mode hysteresis). COMM also has a
+paired-comparison CLI. The ADCS flight model and a unified full-system CLI remain
+pending.
 
 ## Getting started
 
@@ -24,10 +25,10 @@ uv run pyright
 
 ```text
 src/satellite_simulator/              Integration core (importable package)
-src/satellite_simulator/subsystems/   COMM, OBC, EPS generation/storage and COMM paired runner
+src/satellite_simulator/subsystems/   COMM, OBC, EPS (generation/storage + PCDM) and COMM paired runner
 configs/                              Scenario and model configuration files
 docs/                                 Interface standard (`interface-standard.md`, `comm.md`)
-tests/                                Core, subsystem and COMM-OBC integration tests
+tests/                                Core, subsystem and joint integration tests
 reference/                            Read-only legacy baseline
 ```
 
@@ -50,7 +51,8 @@ Modules live in `satellite_simulator` (for example,
 | `subsystems/comm.py` | 1 Hz COMM model (`COMM`): CIM, UHF/S-band delivery/power/thermal behavior and 25 legacy CIM channels.           |
 | `subsystems/comm_pair.py` | Paired normal/fault COMM standalone runner and CLI (`run_pair`).                                           |
 | `subsystems/obc.py` | 1 Hz OBC model (`ObcModel`): redundant MCU, local clock/sync, command scheduling, HK packaging, GNSS and faults.  |
-| `subsystems/eps.py` | `EPS` and `eps_config` for five PV/MPPT channels, AOM/BMM loads, four cells, balancing, heating and power settlement. |
+| `subsystems/eps.py` | `EPS`, `eps_config` (generation/storage) and `eps_full_config` (AOM/BMM + PCDM): five PV/MPPT channels, four cells, balancing, heating and exact 1 s power settlement. |
+| `subsystems/pcdm.py` | `PcdmController`, `StandalonePcdmSupply`, `default_lumelite_rails`, `default_lumelite_mode_thresholds`: rail switching, power-cycling, OCP trip/retry, priority load shedding, M0–M3 voltage hysteresis and 35 legacy PCDM/PCM channels. |
 
 Supply model instances and matching `ModuleConfig` entries to
 `build_simulation(config, modules=...)`. With no EPS, pass
@@ -74,9 +76,10 @@ faults (`gnss_lock_loss`, `gnss_antenna_failure`, `gnss_receiver_failure`,
 `obc_dsp_failure`, `obc_no_response`, and `obc_command_drop`) alongside all six
 COMM faults (`cim_no_response`, `cim_reset`, `uhf_link_down`,
 `uhf_device_failure`, `sband_device_failure`, and `sband_overheat`) and the three
-EPS faults (`pv_low_efficiency`, `bmm_reset` and `bmm_overheat`).
-`register_obc_faults` and `register_eps_faults` in `satellite_simulator.subsystems`
-populate a bare `FaultManager(seed)` idempotently. A subsystem must
+EPS faults (`pv_low_efficiency`, `bmm_reset` and `bmm_overheat`) and the two
+PCDM distribution faults (`pcdm_rail_trip` and `pcdm_rail_brownout`).
+`register_obc_faults`, `register_eps_faults`, and `register_pcdm_faults` in
+`satellite_simulator.subsystems` populate a bare `FaultManager(seed)` idempotently. A subsystem must
 call the matching hook and submit its effects; registration alone does not
 change model behavior. Automatic recovery is supported; latch and reset-required
 policies are rejected until implemented.
@@ -150,11 +153,16 @@ with build_simulation(
         )
 ```
 
-For integrated runs, add the cooperating models and list their rail IDs and
-voltages in `eps_config`. The model accepts a real or replayed step-start
+For integrated runs, add the cooperating models and use `eps_full_config(...)`
+to enable the full PCDM distribution controller (rail switching, overcurrent
+protection, timed retry, priority load shedding, M0–M3 voltage hysteresis, and
+the 35 legacy `EPS_PCDM_*`/`EPS_PCM_*` telemetry channels) alongside AOM/BMM
+generation and storage. `eps_config(...)` remains available for bench
+generation-storage runs. The model accepts a real or replayed step-start
 attitude. Set `notebook_pointing=False` to require it. See the
-[EPS contract](docs/interface-standard.md#eps-generation-and-storage) for
-initial conditions, units, fault timing, sources and scope.
+[EPS contract](docs/interface-standard.md#eps-generation-and-storage) and
+[PCDM distribution contract](docs/interface-standard.md#eps-pcdm-distribution)
+for initial conditions, units, fault timing, commands, sources and scope.
 
 See the [interface standard](docs/interface-standard.md) for the model contract and the
 [reference manifest](reference/README.md) for the immutable legacy sources.

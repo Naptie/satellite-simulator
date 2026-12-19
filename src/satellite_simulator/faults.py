@@ -605,7 +605,8 @@ def default_fault_manager(seed: int) -> FaultManager:
             model_version="comm-reference-v2",
         )
     )
-    return register_eps_faults(manager)
+    register_eps_faults(manager)
+    return register_pcdm_faults(manager)
 
 
 def _loweff(parameters: Payload) -> float:
@@ -679,6 +680,81 @@ def register_eps_faults(manager: FaultManager) -> FaultManager:
                     validate,
                     handler,
                     model_version="eps-reference-v1",
+                )
+            )
+    return manager
+
+
+def _validate_pcdm_trip(parameters: Payload) -> None:
+    rail_id = parameters.get("rail_id")
+    if parameters.keys() != {"rail_id"} or not isinstance(rail_id, str) or not rail_id:
+        raise ValueError("pcdm_rail_trip requires only a non-empty string rail_id")
+
+
+def _pcdm_rail_trip(nominal: Payload, parameters: Payload, rng: Random) -> Payload:
+    _ = rng
+    current = nominal.get("tripped_rails")
+    if not isinstance(current, tuple):
+        raise TypeError("PCDM hook requires tuple tripped_rails")
+    rail_id = parameters["rail_id"]
+    if not isinstance(rail_id, str) or not rail_id:
+        raise ValueError("rail_id must be a non-empty string")
+    return {"tripped_rails": tuple(sorted({*current, rail_id}))}
+
+
+def _validate_pcdm_brownout(parameters: Payload) -> None:
+    if parameters.keys() != {"rail_id", "voltage_v"}:
+        raise ValueError("pcdm_rail_brownout requires rail_id and voltage_v")
+    rail_id = parameters["rail_id"]
+    voltage_v = parameters["voltage_v"]
+    if not isinstance(rail_id, str) or not rail_id:
+        raise ValueError("rail_id must be a non-empty string")
+    if isinstance(voltage_v, bool) or not isinstance(voltage_v, (int, float)):
+        raise TypeError("voltage_v must be numeric")
+    require_number(float(voltage_v), "voltage_v", minimum=0.0)
+
+
+def _pcdm_rail_brownout(nominal: Payload, parameters: Payload, rng: Random) -> Payload:
+    _ = rng
+    current = nominal.get("brownout_voltages")
+    if not isinstance(current, Mapping):
+        raise TypeError("PCDM hook requires mapping brownout_voltages")
+    rail_id = parameters["rail_id"]
+    voltage_v = parameters["voltage_v"]
+    if not isinstance(rail_id, str) or not isinstance(voltage_v, (int, float)):
+        raise TypeError("invalid pcdm_rail_brownout parameters")
+    return {"brownout_voltages": {**current, rail_id: float(voltage_v)}}
+
+
+def register_pcdm_faults(manager: FaultManager) -> FaultManager:
+    """Register physical PCDM distribution faults idempotently."""
+    manifest = manager.definition_manifest()
+    for kind, key, validate, handler in (
+        (
+            "pcdm_rail_trip",
+            "tripped_rails",
+            _validate_pcdm_trip,
+            _pcdm_rail_trip,
+        ),
+        (
+            "pcdm_rail_brownout",
+            "brownout_voltages",
+            _validate_pcdm_brownout,
+            _pcdm_rail_brownout,
+        ),
+    ):
+        if kind not in manifest:
+            manager.register(
+                FaultDefinition(
+                    kind,
+                    "EPS",
+                    frozenset({"PCDM"}),
+                    EffectDomain.PHYSICAL,
+                    Hook.POWER_SUPPLY,
+                    frozenset({key}),
+                    validate,
+                    handler,
+                    model_version="pcdm-reference-v1",
                 )
             )
     return manager

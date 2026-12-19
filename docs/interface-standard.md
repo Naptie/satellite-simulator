@@ -176,6 +176,56 @@ The low shutdown ADC reports have degraded quality and are separate from the
 actual rail grants and pack current. The NoReset generator mentions BMM
 overcurrent in a comment only. It supplies no such fault handler or schedule.
 
+## EPS PCDM distribution
+
+Use `eps_full_config(...)` (`model_id="eps.full.reference-1hz.v1"`) to pair the
+AOM/BMM generation-storage model with `PcdmController`
+(`src/satellite_simulator/subsystems/pcdm.py`). `eps_config(...)`
+(`eps.generation-storage.reference-1hz.v1`) remains available for isolated
+generation-storage tests with an ideal rail boundary.
+
+`default_lumelite_rails()` provides the reference regulated rails (`12V-OBC`,
+`12V-CIM`, `12V-UHF`, `12V-SBAND`, `12V-ADCS`, `12V-THR`, `5V-TK`, plus
+optional `12V-PAYL` with a 2.0 A OCP limit and `5V-PAYL` with a 3.0 A OCP
+limit). Rail voltages trace to `DataLabel.csv` rows 108–122 and payload OCP
+limits trace to `EPS_parameters_202410091538.csv`. `default_lumelite_mode_thresholds()`
+models the flight M1/M2/M3 pack-voltage hysteresis thresholds (14.4/15.4 V,
+14.0/14.8 V, 13.6/14.2 V). Default `pwr_fault_retry_period_s` is 300 s
+(`EPS_PCDM_PWR-FLT-RETRY-PERIOD = 300000 ms`).
+
+During `resolve_power`, PCDM computes its own 3.3 V / 3.3 V MCU load
+(`DataLabel.csv` rows 191–194, 88–95% buck efficiency) once, adds it to EPS
+internal consumption, applies active `Hook.POWER_SUPPLY` faults on `"PCDM"`,
+previews due commands (`set_rail_switch`, `power_cycle_rail`,
+`clear_rail_fault`, `select_mcu`, `set_pcdm_mode`), and grants requests in
+deterministic `(priority, load_id)` order. Requests exceeding the available
+energy budget are shed (`load_shed`); requests exceeding a rail's configured
+`current_limit_a` trip only that rail (`overcurrent_trip`), increment its fault
+counter, and start the retry countdown.
+
+During `step`, PCDM exports all 33 legacy `EPS_PCDM_*` and 2 `EPS_PCM_*`
+channels alongside structured SI telemetry (`pcdm_internal_power_w`,
+`pcdm_delivered_power_w`, `pcdm_unreg_voltage_v`, `pcdm_unreg_current_a`,
+`pcdm_op_mode`, `pcdm_active_rail_count`, `pcdm_shed_load_count`,
+`pcdm_ocp_trip_count`, `pcdm_rail_enabled_count`, `pcdm_rail_fault_total`).
+`EPS_PCDM_TK-ENABLE` follows the canonical boolean convention (`True` means
+enabled). On a commanded rail power cycle, EPS publishes `power_cycle_events`
+at `k+1`.
+
+`register_pcdm_faults` registers the two physical distribution faults on
+module `"EPS"`, component `"PCDM"`, `Hook.POWER_SUPPLY` (and is called by
+`default_fault_manager`):
+
+| Fault type | Parameters | Effect |
+| --- | --- | --- |
+| `pcdm_rail_trip` | `rail_id` (str) | Forces the named rail off (`reason="pcdm_fault_trip"`) for the episode. |
+| `pcdm_rail_brownout` | `rail_id` (str), `voltage_v` (float >= 0) | Overrides the named rail's output voltage, triggering `undervoltage` shedding when below a load's minimum operating voltage. |
+
+`StandalonePcdmSupply` wraps `PcdmController` as a `PowerSupply` for isolated
+PCDM testing without running AOM/BMM. Low-level UART/ACK handshakes are
+deliberately not modeled; subsystem health and rail resets flow through public
+`HealthReport`, commands, and `power_cycle_events` ports.
+
 ## Environment and scheduler
 
 `Environment.sample(t_s, timestamp_utc)` returns one immutable sample with
@@ -231,10 +281,10 @@ definitions (`gnss_lock_loss` on `OBC.GNSS`, `gnss_antenna_failure` on
 alongside all six COMM definitions (`cim_no_response` on `COMM.CIM`,
 `cim_reset` on `COMM.CIM`, `uhf_link_down` on `COMM.UHF`,
 `uhf_device_failure` on `COMM.UHF`, `sband_device_failure` on `COMM.SBAND`, and
-`sband_overheat` on `COMM.SBAND_PAB`/`COMM.SBAND_BB`) and the three
-[EPS fault hooks](#eps-fault-hooks). The idempotent helpers
-`register_obc_faults` and `register_eps_faults` can populate a bare
-`FaultManager(seed)`. The owner calls
+`sband_overheat` on `COMM.SBAND_PAB`/`COMM.SBAND_BB`) and the three [EPS fault hooks](#eps-fault-hooks) plus the two
+[PCDM distribution faults](#eps-pcdm-distribution). The idempotent helpers
+`register_obc_faults`, `register_eps_faults`, and `register_pcdm_faults` can
+populate a bare `FaultManager(seed)`. The owner calls
 `FaultManager.apply`, uses the returned payload in its model and includes the
 returned effects in `StepResult`. Custom handlers return a patch for declared
 fields only. Bump their definition version when changing behavior; checkpoints
