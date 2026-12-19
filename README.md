@@ -1,10 +1,10 @@
 # Satellite System Simulator
 
 A 1 Hz integration core for the **COMM, OBC, EPS and ADCS** models of the
-STAR Centre satellite digital twin. The core, `COMM` (`subsystems/comm.py`), and
-`OBC` (`subsystems/obc.py`) subsystem models are available as a Python API (with
-a standalone paired-comparison CLI in `subsystems/comm_pair.py`). EPS and ADCS
-flight models and a unified full-system CLI runner are not yet included.
+STAR Centre satellite digital twin. The Python API includes COMM, OBC and the
+EPS generation and storage model. COMM also has a paired-comparison CLI.
+PCDM distribution and protection, the ADCS flight model and a unified
+full-system CLI remain pending.
 
 ## Getting started
 
@@ -24,7 +24,7 @@ uv run pyright
 
 ```text
 src/satellite_simulator/              Integration core (importable package)
-src/satellite_simulator/subsystems/   Flight subsystem models (`comm.py`, `comm_pair.py`, `obc.py`; EPS and ADCS pending)
+src/satellite_simulator/subsystems/   COMM, OBC, EPS generation/storage and COMM paired runner
 configs/                              Scenario and model configuration files
 docs/                                 Interface standard (`interface-standard.md`, `comm.md`)
 tests/                                Core, subsystem and COMM-OBC integration tests
@@ -50,6 +50,7 @@ Modules live in `satellite_simulator` (for example,
 | `subsystems/comm.py` | 1 Hz COMM model (`COMM`): CIM, UHF/S-band delivery/power/thermal behavior and 25 legacy CIM channels.           |
 | `subsystems/comm_pair.py` | Paired normal/fault COMM standalone runner and CLI (`run_pair`).                                           |
 | `subsystems/obc.py` | 1 Hz OBC model (`ObcModel`): redundant MCU, local clock/sync, command scheduling, HK packaging, GNSS and faults.  |
+| `subsystems/eps.py` | `EPS` and `eps_config` for five PV/MPPT channels, AOM/BMM loads, four cells, balancing, heating and power settlement. |
 
 Supply model instances and matching `ModuleConfig` entries to
 `build_simulation(config, modules=...)`. With no EPS, pass
@@ -72,10 +73,10 @@ The built-in fault registry (`default_fault_manager`) defines all six OBC/GNSS
 faults (`gnss_lock_loss`, `gnss_antenna_failure`, `gnss_receiver_failure`,
 `obc_dsp_failure`, `obc_no_response`, and `obc_command_drop`) alongside all six
 COMM faults (`cim_no_response`, `cim_reset`, `uhf_link_down`,
-`uhf_device_failure`, `sband_device_failure`, and `sband_overheat`).
-`register_obc_faults` in `satellite_simulator.subsystems.obc` remains available
-as an idempotent helper for populating a bare `FaultManager(seed)` instance. A
-subsystem must
+`uhf_device_failure`, `sband_device_failure`, and `sband_overheat`) and the three
+EPS faults (`pv_low_efficiency`, `bmm_reset` and `bmm_overheat`).
+`register_obc_faults` and `register_eps_faults` in `satellite_simulator.subsystems`
+populate a bare `FaultManager(seed)` idempotently. A subsystem must
 call the matching hook and submit its effects; registration alone does not
 change model behavior. Automatic recovery is supported; latch and reset-required
 policies are rejected until implemented.
@@ -85,6 +86,75 @@ existing directory. The `.metadata.json` sidecar does not count as a sample.
 Existing output is protected unless `overwrite=True`. In-memory runs can
 rewind to compatible checkpoints; file-backed runs reject a restore that
 would rewind or append to an existing export.
+
+## EPS generation and storage
+
+This runnable example uses a synthetic 20 W payload, one eclipse second and
+the notebook's Sun-pointing approximation. The model settles actual draws
+against the same fault-adjusted generation used for the power plan.
+
+```python
+from datetime import UTC, datetime
+
+from satellite_simulator.environment import EnvironmentState
+from satellite_simulator.faults import EffectDomain, FaultSpec, Hook
+from satellite_simulator.interfaces import LoadRequest
+from satellite_simulator.simulator import (
+    ScenarioConfig,
+    SimulationConfig,
+    build_simulation,
+)
+from satellite_simulator.subsystems import EPS, eps_config
+
+
+class Geometry:
+    metadata = {"source": "example", "eclipse_s": [2]}
+    supported_fields = frozenset({"eclipse"})
+
+    def sample(self, t_s, timestamp_utc):
+        return EnvironmentState(t_s, timestamp_utc, eclipse=t_s == 2)
+
+
+config = SimulationConfig(
+    datetime(2024, 4, 22, tzinfo=UTC),
+    5,
+    {"EPS": eps_config({"bench": 12}, rail_source="synthetic example")},
+    scenario_config=ScenarioConfig(
+        payload_requests=(LoadRequest("PAYLOAD.camera", "PAYLOAD", "bench", 20, 10, 1),)
+    ),
+    fault_specs=(
+        FaultSpec(
+            "pv",
+            "EPS",
+            "PV",
+            "pv_low_efficiency",
+            EffectDomain.PHYSICAL,
+            Hook.GENERATION,
+            1,
+            3,
+            {"loweff": 0.2},
+        ),
+    ),
+)
+with build_simulation(
+    config, modules={"EPS": EPS()}, environment_provider=Geometry()
+) as sim:
+    for _ in range(config.duration_s):
+        step = sim.step()
+        row = step.module_results["EPS"].telemetry
+        print(
+            step.context.t_s,
+            step.power.generation_power_w,
+            row["interval_mean_pack_current_a"],
+            row["Batt_soc"],
+        )
+```
+
+For integrated runs, add the cooperating models and list their rail IDs and
+voltages in `eps_config`. The model accepts a real or replayed step-start
+attitude. Set `notebook_pointing=False` to require it. See the
+[EPS contract](docs/interface-standard.md#eps-generation-and-storage) for
+initial conditions, units, fault timing, sources and scope.
 
 See the [interface standard](docs/interface-standard.md) for the model contract and the
 [reference manifest](reference/README.md) for the immutable legacy sources.

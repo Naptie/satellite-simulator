@@ -18,6 +18,7 @@ from .interfaces import (
     StepResult,
     freeze,
     require_int,
+    require_number,
     stable_seed,
 )
 
@@ -604,6 +605,82 @@ def default_fault_manager(seed: int) -> FaultManager:
             model_version="comm-reference-v2",
         )
     )
+    return register_eps_faults(manager)
+
+
+def _loweff(parameters: Payload) -> float:
+    # FaultGeneratorNoReset.ipynb, cell 22, NoSolarPower(loweff=0.2).
+    value = parameters.get("loweff", 0.2)
+    if parameters.keys() - {"loweff"} or not isinstance(value, (int, float)):
+        raise ValueError("pv_low_efficiency accepts only a numeric loweff")
+    require_number(value, "loweff", minimum=0)
+    if value > 1:
+        raise ValueError("loweff must be a fraction in [0, 1]")
+    return float(value)
+
+
+def _validate_pv(parameters: Payload) -> None:
+    _loweff(parameters)
+
+
+def _no_solar_power(nominal: Payload, parameters: Payload, rng: Random) -> Payload:
+    power, pointing = nominal["Power_Gen"], nominal["point_accuracy"]
+    if not isinstance(power, (float, int)) or not isinstance(pointing, (float, int)):
+        raise TypeError("PV hook requires Power_Gen and point_accuracy")
+    return {"Power_Gen": power * _loweff(parameters) if pointing > 0.5 else 0.0}
+
+
+def _bmm_reset(nominal: Payload, parameters: Payload, rng: Random) -> Payload:
+    return {"bmm_action": "reset"} if nominal["entry"] else {}
+
+
+def _bmm_overheat(nominal: Payload, parameters: Payload, rng: Random) -> Payload:
+    return {"bmm_action": "overheat"}
+
+
+def register_eps_faults(manager: FaultManager) -> FaultManager:
+    """Add the two alternative BMM episodes and the independent PV fault."""
+    manifest = manager.definition_manifest()
+    for kind, component, hook, key, validate, handler in (
+        (
+            "pv_low_efficiency",
+            "PV",
+            Hook.GENERATION,
+            "Power_Gen",
+            _validate_pv,
+            _no_solar_power,
+        ),
+        (
+            "bmm_reset",
+            "BMM",
+            Hook.COMPONENT_STATE,
+            "bmm_action",
+            _no_parameters,
+            _bmm_reset,
+        ),
+        (
+            "bmm_overheat",
+            "BMM",
+            Hook.COMPONENT_STATE,
+            "bmm_action",
+            _no_parameters,
+            _bmm_overheat,
+        ),
+    ):
+        if kind not in manifest:
+            manager.register(
+                FaultDefinition(
+                    kind,
+                    "EPS",
+                    frozenset({component}),
+                    EffectDomain.PHYSICAL,
+                    hook,
+                    frozenset({key}),
+                    validate,
+                    handler,
+                    model_version="eps-reference-v1",
+                )
+            )
     return manager
 
 

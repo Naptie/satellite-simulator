@@ -97,6 +97,85 @@ thermal coefficients, charge conversion, random-walk scales, and fault sample
 counts are dimensioned for a 60-second step; derive their one-second forms
 dimensionally rather than dividing by 60.
 
+## EPS generation and storage
+
+The `EPS` class implements `eps.generation-storage.reference-1hz.v1`. Use
+`eps_config(rail_voltages_v, rail_source=..., initial_conditions=...)` and
+inject the instance under `"EPS"`. The [README example](../README.md#eps-generation-and-storage)
+uses the same scheduler as integrated runs. The model requires `eclipse`.
+Step-start attitude truth takes precedence and requires `sun_direction_gcrf_unit`.
+The passive rotation above gives body Sun Z. The notebook FSSNZ gate accepts
+the negative Z direction within 60 degrees and uses its absolute projection.
+Without attitude, `notebook_pointing=True` uses the nominal equal X/Y pointing
+errors (0 to 0.99 degrees in 0.01-degree increments per legacy minute).
+Set it to `False` to require attitude. Eclipse always yields zero generation.
+
+The model uses the following zero-based cells in `reference/system_simulator/`.
+The numerical ranges represent an uncalibrated simulation profile.
+
+| Source | Model behavior |
+| --- | --- |
+| `FullSatDataGeneration.ipynb` cells 6, 8, 9 | Five channels use four 4s4p groups and one 4s3p group. Temperature pairs 1–2 through 9–10 adjust Vmp, Imp, Voc and Isc. Sensors 11 and 12 remain reports. MPPT efficiency is 0.98. The 1.7 voltage multiplier belongs only to reported PV and unregulated voltage. |
+| Cells 1, 2, 8, 9 and `FaultGenerator.ipynb` cell 1 | Four series cells of 6800 mAh each. SoC knots 0, 0.20, 0.85, 1 map to 2500, 3450, 3900, 4150 mV. A spread of 50 mV starts balancing and below 20 mV ends it. Re-evaluate the lowest cell each second and draw 50–100 mA on eligible higher cells. |
+| Cell 9 and `DataLabel.csv` rows 123–176, 195–223 and 226 | All 84 AOM/BMM names and the base generator's selected ranges. The two MCU reports use PARAM_3/4. `FullSatDataGenerationNoReset.ipynb` cell 8 references blank PARAM_2 entries for both. The normal ranges are 25–30 and 26–31 LTU for BMM and AOM respectively. |
+
+`initial_conditions` accepts `batt_soc` (one fraction or four, default 0.90),
+`Cell_Temp` (10 °C), `AOM_SP_T_Now` (0 °C) and `isHeat` (false). A complete
+initial snapshot state carries the indexed measurement and disturbance seeds.
+The thermal model retains the notebook's shared cell temperature and four
+noisy reports. Heating switches on at 0 °C and off at 12 °C. Per elapsed
+minute, the heater adds 0.4 °C, low-current cooling removes 0.35 °C, and
+the array gains 4 °C or loses 5 °C within [−15, 55] °C. Current above 100 mA
+contributes 0.0025 °C per excess mAh. PCB random walk increments scale by
+`1/sqrt(60)`. Parasitic currents are sampled per legacy minute and integrated
+each second. The original mV × mA products convert to watts by dividing by
+1,000,000. As in COMM, buck percentages 88–95 are divided by 100 before use.
+
+The rail map is an explicit ideal test boundary for PCDM output. Each request
+must name a configured rail. Minimum voltages apply per request. The model
+withholds the entire external budget during BMM shutdown or when enabled
+requests exceed available PV plus the weakest cell's discharge budget after
+board loads. PCDM scheduling, switching, priority selection and protection
+belong to the distribution model. EPS emits `command_rejected` for unsupported
+commands and publishes `health`, `telemetry` and `supply_status` at `k+1`.
+
+The plan's `generation_power_w` is available post-MPPT power after the PV hook.
+The step uses metered draws plus AOM and BMM loads exactly once. From cell 9,
+`Pout = Total_Power / eff_discharge` (85–91 percent), and `eff_charge` enters
+the full-pack PV reporting calculation. Cell headroom limits charging and any
+surplus is curtailed. `interval_mean_pv_power_w` measures harvested power before
+MPPT. `interval_mean_pack_power_w` equals pack voltage times terminal current.
+`interval_mean_battery_power_w` adds balancing and cell parasitics to terminal
+power and is checked against the actual capacity change at starting voltage.
+The ledger includes these cell losses, MPPT loss and the delivery loss in
+`interval_mean_losses_w`. Board power already includes its buck conversion.
+`Batt_soc`, voltage and cell capacities describe the step start. In the legacy
+`EPS_BMM_Cell_*_I(DoNotUse)` fields, I means remaining mAh. These fields and
+the fault labels stay out of the flight telemetry port. MCU and PCB values use
+legacy temperature units (LTU). Missing station visibility is unsupported.
+
+### EPS fault hooks
+
+`default_fault_manager` includes the three physical definitions below.
+`register_eps_faults` from `satellite_simulator.subsystems` also populates a
+bare manager. Pass `target_module="EPS"`, the component and hook below, and
+integer seconds to `FaultSpec`. Cases 10 and 22 use the numbering from both
+fault notebooks. Both versions of case 10 own the same BMM action field and
+cannot overlap. Either can run with case 22. All use AUTO recovery.
+
+| Fault type | Component and hook | Source and effect |
+| --- | --- | --- |
+| `pv_low_efficiency` | `PV`, `generation` | Both fault notebooks, cells 1 and 22 (`NoSolarPower`). Multiply generation once by `loweff` in [0, 1], default 0.2 from the NoReset function. Set 0 to reproduce the cell 30 callers' floored draw. Projection ≤0.5 gives zero. `PV_LowEfficiency` reports a changed generation payload, so eclipse is unapplied. Capacity continues from the degraded state. |
+| `bmm_reset` | `BMM`, `component_state` | `FaultGenerator.ipynb` cell 10. Increment the MCU count once on entry and restart session uptime at a seeded 0–5 s. `BMM_Reset` spans the episode. Only the entry pulse changes the hook. |
+| `bmm_overheat` | `BMM`, `component_state` | `FaultGeneratorNoReset.ipynb` cell 10. Ramp to 80–85 LTU over 25–30% of the duration, hold for 15–20%, then freeze session uptime and report the shutdown voltage/current ranges. While off, isolate the pack, suspend the heater and deny external grants. The last active sample increments the reset count and restarts the session at zero. A one-second pulse combines heating and restart. |
+
+Neither BMM fault takes parameters. The overheat ramp lasts at least one
+second. `BMM_OverHeat` follows the above-80 warning and the hold/off phases.
+Only a measured MCU temperature strictly above 80 LTU records thermal detection.
+The low shutdown ADC reports have degraded quality and are separate from the
+actual rail grants and pack current. The NoReset generator mentions BMM
+overcurrent in a comment only. It supplies no such fault handler or schedule.
+
 ## Environment and scheduler
 
 `Environment.sample(t_s, timestamp_utc)` returns one immutable sample with
@@ -152,9 +231,10 @@ definitions (`gnss_lock_loss` on `OBC.GNSS`, `gnss_antenna_failure` on
 alongside all six COMM definitions (`cim_no_response` on `COMM.CIM`,
 `cim_reset` on `COMM.CIM`, `uhf_link_down` on `COMM.UHF`,
 `uhf_device_failure` on `COMM.UHF`, `sband_device_failure` on `COMM.SBAND`, and
-`sband_overheat` on `COMM.SBAND_PAB`/`COMM.SBAND_BB`). Subsystem packages may
-also expose idempotent helpers to populate a bare `FaultManager(seed)` (for
-example, `register_obc_faults`). The owner calls
+`sband_overheat` on `COMM.SBAND_PAB`/`COMM.SBAND_BB`) and the three
+[EPS fault hooks](#eps-fault-hooks). The idempotent helpers
+`register_obc_faults` and `register_eps_faults` can populate a bare
+`FaultManager(seed)`. The owner calls
 `FaultManager.apply`, uses the returned payload in its model and includes the
 returned effects in `StepResult`. Custom handlers return a patch for declared
 fields only. Bump their definition version when changing behavior; checkpoints
