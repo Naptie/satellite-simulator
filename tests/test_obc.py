@@ -346,6 +346,44 @@ class ObcConfigValidationTests(unittest.TestCase):
 
 
 class ObcNominalAndClockTests(unittest.TestCase):
+    def test_healthy_commanded_switch_keeps_processing_and_navigation(self):
+        commands = (
+            Command("select", "ground", "OBC", "switch_mcu", 2, 2, payload={"mcu": 2}),
+            Command("send", "ground", "OBC", "request_downlink", 9, 9),
+            Command(
+                "return", "ground", "OBC", "switch_mcu", 22, 22, payload={"mcu": 1}
+            ),
+        )
+        cfg = SimulationConfig(
+            START,
+            25,
+            {"OBC": _obc_config()},
+            seed=11,
+            environment_config=_orbit_env(),
+            scenario_config=ScenarioConfig(commands=commands),
+        )
+        with build_simulation(
+            cfg,
+            modules={"OBC": ObcModel()},
+            supply=IdealPowerSupply({"12V-OBC": 12.54}),
+        ) as sim:
+            for k in range(25):
+                step = sim.step()
+                res = step.module_results["OBC"]
+                tel = res.telemetry
+                self.assertEqual(tel["active_mcu"], 2 if 2 <= k < 22 else 1)
+                self.assertTrue(tel["responsive"])
+                self.assertTrue(tel["gnss_pos_valid"])
+                self.assertEqual(tel["heartbeat_counter"], k + 1)
+                self.assertEqual(tel["reset_count"], 0)
+                if k in (2, 22):
+                    self.assertIn("mcu_switched", [e.kind for e in step.events])
+                if k == 9:
+                    self.assertEqual(tel["commands_executed_count"], 2)
+                    self.assertTrue(
+                        cast(PortMessage, res.next_ports["downlink_packets"]).payload
+                    )
+
     def test_nominal_1hz_navigation_clock_sync_power_and_legacy_csv(self):
         setup = SimulationConfig(
             START,

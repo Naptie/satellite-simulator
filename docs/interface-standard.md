@@ -203,6 +203,11 @@ energy budget are shed (`load_shed`); requests exceeding a rail's configured
 `current_limit_a` trip only that rail (`overcurrent_trip`), increment its fault
 counter, and start the retry countdown.
 
+A trip revokes all earlier grants on that rail in the current allocation pass.
+The controller returns their reserved power to the budget for subsequent
+requests on other rails. Each affected load counts once as shed. The fault
+counter increments once per tripping rail, irrespective of the number of loads.
+
 During `step`, PCDM exports all 33 legacy `EPS_PCDM_*` and 2 `EPS_PCM_*`
 channels alongside structured SI telemetry (`pcdm_internal_power_w`,
 `pcdm_delivered_power_w`, `pcdm_unreg_voltage_v`, `pcdm_unreg_current_a`,

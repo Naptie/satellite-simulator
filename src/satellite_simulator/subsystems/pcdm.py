@@ -1088,6 +1088,16 @@ class PcdmController:
                 and rail_allocated_a[rid] + req.requested_power_w / rail_v
                 > spec.current_limit_a + 1e-12
             ):
+                # A shared switch opens for every accepted load on the branch.
+                # Return the reserved watts before considering later requests.
+                for load_id, prior in grants.items():
+                    if prior.rail_id == rid and prior.enabled:
+                        remaining_w += prior.power_limit_w
+                        grants[load_id] = PowerGrant(
+                            load_id, rid, False, 0.0, 0.0, "overcurrent_trip"
+                        )
+                        shed_count += 1
+                rail_allocated_a[rid] = 0.0
                 rail_ocp_tripped[rid] = True
                 rail_ocp_retry[rid] = self.pwr_fault_retry_period_s
                 rail_fault_counts[rid] += 1

@@ -257,6 +257,35 @@ class PcdmTests(unittest.TestCase):
         self.assertIn("power_cycle_events", steps[1].module_results["EPS"].next_ports)
         self.assertIn("power_cycle_events", steps[3].module_results["EPS"].next_ports)
 
+    def test_shared_payload_trip_revokes_all_grants_for_the_step(self) -> None:
+        for rail, first, second, minimum in (
+            ("12V-PAYL", 18.0, 10.0, 10.0),
+            ("5V-PAYL", 9.0, 8.0, 4.0),
+        ):
+            with self.subTest(rail=rail):
+                loads = (
+                    LoadRequest("PAYLOAD.a", "PAYLOAD", rail, first, minimum, 1),
+                    LoadRequest("PAYLOAD.b", "PAYLOAD", rail, second, minimum, 2),
+                    LoadRequest("PAYLOAD.c", "PAYLOAD", rail, 1.0, minimum, 3),
+                    LoadRequest("PAYLOAD.obc", "PAYLOAD", "12V-OBC", 4.0, 10.0, 4),
+                )
+                cfg = _full_eps_cfg(3, payload_requests=loads, retry_s=2)
+                with build_simulation(
+                    cfg, modules={"EPS": EPS()}, environment_provider=_SimpleGeometry()
+                ) as sim:
+                    for count in (1, 1, 2):
+                        step = sim.step()
+                        for req in loads[:3]:
+                            grant = step.power.grants[req.load_id]
+                            self.assertFalse(grant.enabled)
+                            self.assertEqual(grant.reason, "overcurrent_trip")
+                            self.assertEqual(grant.power_limit_w, 0.0)
+                        self.assertTrue(step.power.grants["PAYLOAD.obc"].enabled)
+                        tel = step.module_results["EPS"].telemetry
+                        self.assertEqual(tel["pcdm_rail_fault_total"], count)
+                        self.assertEqual(tel["pcdm_shed_load_count"], 3)
+                        self.assertEqual(tel["pcdm_delivered_power_w"], 4.0)
+
     def test_overcurrent_trip_isolates_rail_retries_and_clears(self) -> None:
         # 12V-PAYL has 2.0 A OCP limit (~25.08 W at 12.54 V). Request 30 W to trip it!
         loads = (
