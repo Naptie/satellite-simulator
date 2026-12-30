@@ -214,8 +214,10 @@ channels alongside structured SI telemetry (`pcdm_internal_power_w`,
 `pcdm_op_mode`, `pcdm_active_rail_count`, `pcdm_shed_load_count`,
 `pcdm_ocp_trip_count`, `pcdm_rail_enabled_count`, `pcdm_rail_fault_total`).
 `EPS_PCDM_TK-ENABLE` follows the canonical boolean convention (`True` means
-enabled). On a commanded rail power cycle, EPS publishes `power_cycle_events`
-at `k+1`.
+enabled). Active branch telemetry (`EPS_PCDM_V-PS-*`, `EPS_PCDM_I-PS-*`) reports
+the same step rail voltage granted during `resolve_power`, keeping PCDM branch
+readings consistent with metered load draws. On a commanded rail power cycle,
+EPS publishes `power_cycle_events` at `k+1`.
 
 `register_pcdm_faults` registers the two physical distribution faults on
 module `"EPS"`, component `"PCDM"`, `Hook.POWER_SUPPLY` (and is called by

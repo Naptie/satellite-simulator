@@ -522,6 +522,57 @@ class PcdmTests(unittest.TestCase):
         )
         self.assertEqual(eps.commit(res).state_t_s, 1)
 
+    def test_legacy_branch_telemetry_matches_granted_rail_voltages(self) -> None:
+        loads = (
+            LoadRequest("PAYLOAD.obc", "PAYLOAD", "12V-OBC", 4.0, 10.0, 1),
+            LoadRequest("PAYLOAD.cim", "PAYLOAD", "12V-CIM", 1.5, 10.0, 2),
+            LoadRequest("PAYLOAD.uhf", "PAYLOAD", "12V-UHF", 2.0, 10.0, 3),
+            LoadRequest("PAYLOAD.sband", "PAYLOAD", "12V-SBAND", 3.0, 10.0, 4),
+            LoadRequest("PAYLOAD.tk", "PAYLOAD", "5V-TK", 0.5, 4.0, 5),
+        )
+        brownout = FaultSpec(
+            "brownout-uhf",
+            "EPS",
+            "PCDM",
+            "pcdm_rail_brownout",
+            EffectDomain.PHYSICAL,
+            Hook.POWER_SUPPLY,
+            start_s=5,
+            duration_s=2,
+            parameters={"rail_id": "12V-UHF", "voltage_v": 11.25},
+        )
+        cfg = _full_eps_cfg(10, payload_requests=loads, fault_specs=(brownout,))
+        with build_simulation(
+            cfg, modules={"EPS": EPS()}, environment_provider=_SimpleGeometry()
+        ) as sim:
+            steps = [sim.step() for _ in range(10)]
+
+        branch_map = {
+            "PAYLOAD.obc": ("EPS_PCDM_V-PS-12V-OBC", "EPS_PCDM_I-PS-12V-OBC"),
+            "PAYLOAD.cim": ("EPS_PCDM_V-PS-12V-CIM", "EPS_PCDM_I-PS-12V-CIM"),
+            "PAYLOAD.uhf": ("EPS_PCDM_V-PS-12V-UHF", "EPS_PCDM_I-PS-12V-UHF"),
+            "PAYLOAD.sband": (
+                "EPS_PCDM_V-PS-12V-S-BAND",
+                "EPS_PCDM_I-PS-12V-S-BAND",
+            ),
+            "PAYLOAD.tk": ("EPS_PCDM_V-PS-5V-TK", "EPS_PCDM_I-PS-5V-TK"),
+        }
+        for step in steps:
+            tel = step.module_results["EPS"].telemetry
+            draws = {d.load_id: d for d in step.power_draws}
+            for load_id, (v_key, i_key) in branch_map.items():
+                grant = step.power.grants[load_id]
+                self.assertTrue(grant.enabled)
+                expected_v_mv = round(grant.voltage_v * 1000)
+                self.assertEqual(tel[v_key], expected_v_mv)
+                expected_i_ma = round(
+                    draws[load_id].interval_mean_power_w * 1e6 / expected_v_mv
+                )
+                self.assertEqual(tel[i_key], expected_i_ma)
+                self.assertEqual(
+                    tel[i_key], round(draws[load_id].interval_mean_current_a * 1000)
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

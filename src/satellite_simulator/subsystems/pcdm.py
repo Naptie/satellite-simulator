@@ -599,6 +599,7 @@ class PcdmFrame:
     plan: PowerGrantSet
     internal_power_w: float
     raw_3v3: Mapping[str, int]
+    rail_voltages_v: Mapping[str, float]
     rail_enabled: Mapping[str, bool]
     rail_ocp_tripped: Mapping[str, bool]
     rail_ocp_retry_remaining_s: Mapping[str, int]
@@ -1140,6 +1141,7 @@ class PcdmController:
             plan=plan,
             internal_power_w=pcdm_internal_w,
             raw_3v3=MappingProxyType(dict(raw_3v3)),
+            rail_voltages_v=MappingProxyType(dict(rail_voltages)),
             rail_enabled=MappingProxyType(rail_enabled),
             rail_ocp_tripped=MappingProxyType(rail_ocp_tripped),
             rail_ocp_retry_remaining_s=MappingProxyType(rail_ocp_retry),
@@ -1232,13 +1234,8 @@ class PcdmController:
             if not active:
                 v_mv = round(spec.off_voltage_v * 1000) if bus_powered else 0
                 i_ma = 0
-            elif rid in frame.brownout_voltages:
-                v_mv = round(frame.brownout_voltages[rid] * 1000)
-                i_ma = round(rail_power_w[rid] * 1e6 / v_mv) if v_mv > 0 else 0
             else:
-                low_mv = round(spec.voltage_min_v * 1000)
-                high_mv = round(spec.voltage_max_v * 1000)
-                v_mv = rng_m.randint(low_mv, high_mv) if low_mv < high_mv else low_mv
+                v_mv = round(frame.rail_voltages_v[rid] * 1000)
                 i_ma = round(rail_power_w[rid] * 1e6 / v_mv) if v_mv > 0 else 0
             telemetry[v_key] = v_mv
             telemetry[i_key] = i_ma
@@ -1266,13 +1263,8 @@ class PcdmController:
             if not active:
                 v_mv = round(tk_spec.off_voltage_v * 1000) if bus_powered else 0
                 i_ma = 0
-            elif rid in frame.brownout_voltages:
-                v_mv = round(frame.brownout_voltages[rid] * 1000)
-                i_ma = round(rail_power_w[rid] * 1e6 / v_mv) if v_mv > 0 else 0
             else:
-                low_mv = round(tk_spec.voltage_min_v * 1000)
-                high_mv = round(tk_spec.voltage_max_v * 1000)
-                v_mv = rng_m.randint(low_mv, high_mv) if low_mv < high_mv else low_mv
+                v_mv = round(frame.rail_voltages_v[rid] * 1000)
                 i_ma = round(rail_power_w[rid] * 1e6 / v_mv) if v_mv > 0 else 0
             telemetry["EPS_PCDM_V-PS-5V-TK"] = v_mv
             telemetry["EPS_PCDM_I-PS-5V-TK"] = i_ma

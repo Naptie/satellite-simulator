@@ -155,6 +155,8 @@ with build_simulation(
 
 If the combined current requests on one protected rail trip its switch, all
 grants on that rail are disabled in the same step. Other rails stay eligible.
+Active PCDM branch telemetry reports the same step rail voltage granted during
+power planning, keeping branch readings consistent with metered draws.
 
 For integrated runs, add the cooperating models and use `eps_full_config(...)`
 to enable the full PCDM distribution controller (rail switching, overcurrent
